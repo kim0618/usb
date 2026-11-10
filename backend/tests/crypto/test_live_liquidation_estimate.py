@@ -19,6 +19,8 @@ from tests.crypto.binance_fixtures import ACCOUNT, LEVERAGE_BRACKET, POSITION_RI
 BRACKETS = LeverageBrackets.from_payload(LEVERAGE_BRACKET, SYMBOL)
 FLAT = LivePosition.flat(SYMBOL)
 BALANCE = AccountBalance.from_account(ACCOUNT)
+#: Free margin large enough for every size the formula tests use, so they test the formula.
+RICH = AccountBalance.from_account({**ACCOUNT, "assets": [{**ACCOUNT["assets"][0], "availableBalance": "1000000"}]})
 MARK = D("100000")
 
 
@@ -40,7 +42,7 @@ def test_cum_is_read_from_the_bracket_table() -> None:
 def test_isolated_flat_estimate_is_where_equity_meets_maintenance(side, leverage) -> None:
     qty, fill = D("0.01"), D("100010")
     out = liq.estimate(side=side, qty=qty, fill_price=fill, leverage=leverage, margin_type="ISOLATED",
-                       brackets=BRACKETS, position=FLAT, balance=BALANCE, mark_price=MARK)
+                       brackets=BRACKETS, position=FLAT, balance=RICH, mark_price=MARK)
     assert out["liquidation_refused"] is None
     price = out["liquidation_price"]
     assert out["liquidation_margin"] == qty * fill / leverage
@@ -113,11 +115,11 @@ def test_the_bracket_used_is_the_one_the_liquidation_notional_sits_in() -> None:
     # leaves 4 * 90k = 360k, still bracket 2. 3.2 BTC = 320k at entry, but ~289k at the
     # liquidation price, which is bracket 1: the answer must be solved with bracket 1.
     out = liq.estimate(side="LONG", qty=D("3.2"), fill_price=MARK, leverage=D(10), margin_type="ISOLATED",
-                       brackets=BRACKETS, position=FLAT, balance=BALANCE, mark_price=MARK)
+                       brackets=BRACKETS, position=FLAT, balance=RICH, mark_price=MARK)
     assert out["liquidation_bracket"] == 1
     assert D("3.2") * out["liquidation_price"] <= D(300000)
     big = liq.estimate(side="LONG", qty=D("4"), fill_price=MARK, leverage=D(10), margin_type="ISOLATED",
-                       brackets=BRACKETS, position=FLAT, balance=BALANCE, mark_price=MARK)
+                       brackets=BRACKETS, position=FLAT, balance=RICH, mark_price=MARK)
     assert big["liquidation_bracket"] == 2
     assert abs(equity_minus_maintenance(side="LONG", qty=D("4"), entry=MARK, margin=D("40000"),
                                         price=big["liquidation_price"])) < D("1e-9")
@@ -172,3 +174,27 @@ def test_the_paper_preview_liquidation_is_the_one_the_filled_position_shows(tier
     assert preview["liquidation_price"] == shown
     mark = D("100000.05")
     assert preview["liquidation_distance_pct"] == (shown - mark) / mark
+
+
+def test_an_order_the_account_cannot_margin_shows_no_price() -> None:
+    """The production account on 2026-11-10: CROSSED, 50x, wallet 0.0003 USDT. The formula alone
+    answered a LONG liquidation above the market; Binance would refuse the order instead."""
+    tiny = AccountBalance.from_account({**ACCOUNT, "assets": [{**ACCOUNT["assets"][0],
+        "walletBalance": "0.00031292", "crossWalletBalance": "0.00031292",
+        "availableBalance": "0.00031285", "maintMargin": "0", "unrealizedProfit": "0"}]})
+    for side in ("LONG", "SHORT"):
+        out = liq.estimate(side=side, qty=D("0.001"), fill_price=D("74843"), leverage=D(50),
+                           margin_type="CROSSED", brackets=BRACKETS, position=FLAT, balance=tiny,
+                           mark_price=D("74843"))
+        assert out["liquidation_price"] is None and out["liquidation_refused"] == liq.INSUFFICIENT_MARGIN
+
+
+def test_a_liquidation_on_the_wrong_side_of_entry_is_refused_even_without_a_balance() -> None:
+    # Isolated with the balance unread: margin comes from the order alone, and a held position
+    # whose wallet is already negative cannot leave a sensible price.
+    held = LivePosition.from_rows([{**POSITION_RISK_LONG[0], "isolatedMargin": "-50",
+                                    "unRealizedProfit": "0"}], SYMBOL)
+    out = liq.estimate(side="LONG", qty=D("0.001"), fill_price=D("83500"), leverage=D(125),
+                       margin_type="ISOLATED", brackets=BRACKETS, position=held, balance=None,
+                       mark_price=D("83500"))
+    assert out["liquidation_refused"] == liq.INSUFFICIENT_MARGIN

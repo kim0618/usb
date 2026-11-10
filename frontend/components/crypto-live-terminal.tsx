@@ -935,6 +935,7 @@ export function LiveOrderTicket({ account, onOrder, busy, error, preview, onPrev
   const liquidationSide = (side: OrderSide) => {
     if (reducing(side)) return { note: "감소 주문" };
     const row = preview?.sides?.[side];
+    if (row?.feasible && row.liquidation_refused === "LIQ_INSUFFICIENT_MARGIN") return { note: "증거금 부족" };
     return row?.feasible ? { price: row.liquidation_price ?? null, distancePct: row.liquidation_distance_pct ?? null } : {};
   };
 

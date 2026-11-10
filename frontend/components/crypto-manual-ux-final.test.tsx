@@ -497,6 +497,13 @@ describe("pre-trade liquidation estimate", () => {
     expect(screen.getByTestId("live-liquidation-estimate-LONG")).toHaveTextContent("95,421.3");
   });
 
+  it("an order the account cannot margin says so instead of a price", () => {
+    render(<LiveOrderTicket account={liveAccount()} onOrder={vi.fn()} sizing={liveSizing()}
+      preview={preview({ LONG: { liquidation_price: null, liquidation_refused: "LIQ_INSUFFICIENT_MARGIN" } })} />);
+    expect(screen.getByTestId("live-liquidation-estimate-LONG")).toHaveTextContent("증거금 부족");
+    expect(screen.getByTestId("live-liquidation-estimate-SHORT")).toHaveTextContent("104,578.7");
+  });
+
   it("asks for a new preview when the leverage changes, not only the size", () => {
     const onPreview = vi.fn();
     const view = render(<LiveOrderTicket account={liveAccount()} onOrder={vi.fn()} sizing={liveSizing()}

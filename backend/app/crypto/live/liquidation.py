@@ -48,6 +48,11 @@ MARGIN_TYPE_UNKNOWN = "LIQ_MARGIN_TYPE_UNKNOWN"
 REVERSE = "LIQ_REVERSE_SIDE"
 WALLET_UNKNOWN = "LIQ_WALLET_UNKNOWN"
 NO_SOLUTION = "LIQ_NO_BRACKET_SOLUTION"
+#: The order's margin is more than the account has free, or the position it leaves would already
+#: be past its liquidation price at entry. Binance refuses such an order; a price here would read
+#: as a LONG liquidated above the market, which is the formula's answer to an order that cannot
+#: exist rather than a level anyone could trade against.
+INSUFFICIENT_MARGIN = "LIQ_INSUFFICIENT_MARGIN"
 
 
 def _refused(code: str) -> dict[str, Any]:
@@ -108,13 +113,16 @@ def estimate(*, side: str, qty: Decimal, fill_price: Decimal, leverage: Decimal 
                  + qty * fill_price) / total_qty
 
     kind = (margin_type or "").upper()
+    order_margin = qty * fill_price / leverage
+    if balance is not None and balance.available_balance < order_margin:
+        return _refused(INSUFFICIENT_MARGIN)
     if kind == ISOLATED:
         held_wallet = Decimal(0)
         if held is not None:
             if held.isolated_margin is None:
                 return _refused(WALLET_UNKNOWN)
             held_wallet = held.isolated_margin - held.unrealized_pnl
-        margin = held_wallet + qty * fill_price / leverage
+        margin = held_wallet + order_margin
     elif kind == CROSSED:
         if balance is None or balance.cross_wallet_balance is None:
             return _refused(WALLET_UNKNOWN)
@@ -130,6 +138,8 @@ def estimate(*, side: str, qty: Decimal, fill_price: Decimal, leverage: Decimal 
                                  margin=margin, brackets=brackets)
     if price is None:
         return _refused(NO_MAINT_AMOUNT if band is not None else NO_SOLUTION)
+    if (side == LONG and price >= avg_entry) or (side == SHORT and price <= avg_entry):
+        return _refused(INSUFFICIENT_MARGIN)
     distance = (price - mark_price) / mark_price if mark_price else None
     return {"liquidation_price": price, "liquidation_distance_pct": distance,
             "liquidation_basis": BASIS, "liquidation_refused": None,
@@ -138,4 +148,4 @@ def estimate(*, side: str, qty: Decimal, fill_price: Decimal, leverage: Decimal 
             "liquidation_margin": margin}
 
 
-__all__ = ["BASIS", "CROSSED", "ISOLATED", "estimate", "solve", "solve_on_table"]
+__all__ = ["BASIS", "CROSSED", "INSUFFICIENT_MARGIN", "ISOLATED", "estimate", "solve", "solve_on_table"]
