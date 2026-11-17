@@ -237,7 +237,9 @@ class BinancePublicFeed:
                             self.handle(json.loads(raw), int(time.time() * 1000))
                         except json.JSONDecodeError:
                             self.telemetry.malformed += 1
-            except (OSError, websockets.ConnectionClosed, asyncio.TimeoutError) as exc:
+            # Every failure reconnects; see `BybitPublicFeed.run` for the freeze a refused
+            # handshake caused when only the network errors were caught.
+            except Exception as exc:  # noqa: BLE001
                 self.telemetry.last_error = f"{path} {type(exc).__name__}: {exc}"
                 self.on_disconnect(path)
                 attempt += 1

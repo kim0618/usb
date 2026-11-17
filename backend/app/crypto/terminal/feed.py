@@ -242,7 +242,12 @@ class BybitPublicFeed:
                             await socket.send(json.dumps({"op": "subscribe", "args": [topic]}))
                             self._needs_resync = False
                             self.telemetry.book_resyncs += 1
-            except (OSError, websockets.ConnectionClosed, asyncio.TimeoutError) as exc:
+            # Every failure reconnects, not only the three network ones. A handshake Bybit
+            # refuses (an HTTP 5xx during maintenance raises `InvalidStatus`, which is none of
+            # them) used to end this task for good: nothing restarts a finished feed, so the
+            # quote froze on 2026-11-12 21:03 KST and the screen served it for 4.8 days.
+            # `CancelledError` is a BaseException and still ends the loop on `stop()`.
+            except Exception as exc:  # noqa: BLE001 - see above
                 self._socket = None
                 self.telemetry.last_error = f"{type(exc).__name__}: {exc}"
                 self.on_disconnect()
