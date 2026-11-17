@@ -80,6 +80,22 @@ export function executionsFor(executions: readonly Execution[] | null | undefine
   return kept.sort((a, b) => a.seq - b.seq);
 }
 
+/** The fills of the position open now, for the chart's markers.
+ *
+ *  Everything up to and including the last full close belongs to a finished position and is
+ *  dropped: a months-long record drawn on the chart buried the open position's own entries under
+ *  dozens of labels. A flip ends the old position and opens the new one in the same fill, so the
+ *  record restarts at the last flip, which stays as the new position's first entry. Flat (the last
+ *  fill closed everything) shows nothing. Input is `executionsFor`'s output, already in seq order. */
+export function currentPositionExecutions(rows: readonly Execution[]): Execution[] {
+  let start = 0;
+  rows.forEach((row, index) => {
+    if (row.event_type === "FULL_CLOSE") start = index + 1;
+    else if (row.event_type === "POSITION_FLIP") start = index;
+  });
+  return rows.slice(start);
+}
+
 /** 36014 -> "36,014", 0.0105 -> "0.0105": grouped, at most 8 significant digits. */
 const compactQty = (value: string) => {
   const n = Number(value);

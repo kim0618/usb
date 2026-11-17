@@ -12,6 +12,7 @@ import {
   LivePositionCard, LivePositionPanel, LiveTradeBar, liveHalfClose, useBinanceLive,
 } from "@/components/crypto-live-terminal";
 import { HotCoinFinder, useHotSlot } from "@/components/crypto-hot-coins";
+import { currentPositionExecutions } from "@/lib/crypto-executions";
 import {
   OpenPositionsStrip, SymbolTabs, useOpenPositions, useSelectedSymbol, useSymbolVolatility,
 } from "@/components/crypto-symbol-tabs";
@@ -217,7 +218,7 @@ export function CryptoTerminal({ marketContext }: {
                 {terminal.state && (
                   <ChartSection state={terminal.state} bars={terminal.bars} timeframe={timeframe}
                     onTimeframe={setTimeframe} overlays={liveOverlays(account)}
-                    note={LIVE_CHART_SOURCE_NOTE} executions={binance.executions} />
+                    note={LIVE_CHART_SOURCE_NOTE} executions={currentPositionExecutions(binance.executions)} />
                 )}
                 {/* Manual Market Context, read-only, directly under the chart.
 
@@ -335,7 +336,7 @@ export function CryptoTerminal({ marketContext }: {
       <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_360px] xl:items-start">
         <div className="space-y-3">
           <ChartSection state={state} bars={terminal.bars} timeframe={timeframe}
-            onTimeframe={setTimeframe} executions={terminal.executions} />
+            onTimeframe={setTimeframe} executions={currentPositionExecutions(terminal.executions)} />
           {/* Manual Market Context, read-only, directly under the chart.
 
               In the left column on purpose: the right column is the order ticket's 360px and
