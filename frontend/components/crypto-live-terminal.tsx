@@ -30,6 +30,7 @@ import { visiblePoll } from "@/lib/visible-poll";
 import { executionsFor, halfCloseQty } from "@/lib/crypto-executions";
 import { PositionCloseButtons } from "@/components/crypto-position-close";
 import type { Execution } from "@/lib/crypto-executions";
+import { LeverageInput } from "@/components/leverage-input";
 import { LiquidationEstimate, OrderAmountSummary } from "@/components/crypto-order-amount";
 
 /** The unit a quantity on screen is in: Binance's own `baseAsset` when the filters were read,
@@ -729,6 +730,11 @@ export function LiveLeveragePanel({ account, options: given, onSelect, busy, err
         })}
         {!options && <span className="text-[11px] text-muted">구간표를 읽는 중입니다.</span>}
       </div>
+      {options && (
+        <LeverageInput max={validity.max} disabled={busy || hasPosition}
+          custom={current != null && !steps.includes(current) ? current : null}
+          onSubmit={onSelect} testId="live-leverage-input" />
+      )}
       {capNote && (
         <p className="mt-2 text-[11px] text-muted" data-testid="live-leverage-max">{capNote}</p>
       )}

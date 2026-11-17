@@ -15,6 +15,7 @@ import { visiblePoll } from "@/lib/visible-poll";
 import { executionsFor, qtyFromNotional } from "@/lib/crypto-executions";
 import type { Execution } from "@/lib/crypto-executions";
 import { LiquidationEstimate, OrderAmountSummary } from "@/components/crypto-order-amount";
+import { LeverageInput } from "@/components/leverage-input";
 
 /** PAPER leverage choices. The ceiling is the PAPER run's own (`paper_max_leverage`, at least
  *  100x), never the Binance account's: a 50x or 100x press here sets 50x or 100x in the engine. */
@@ -527,6 +528,13 @@ export function OrderTicket({ state, sizing, onAction, busy, error,
               onClick={() => onAction(() => cryptoApi.leverage(symbol, value))}>{value}x</button>
           );
         })}
+      </div>
+      <div className="mb-2 sm:mb-3">
+        <LeverageInput max={num(state.paper_max_leverage ?? state.instrument?.max_leverage)}
+          disabled={busy || !flat} testId="paper-leverage-input"
+          custom={state.leverage != null && !LEVERAGE_PRESETS.includes(state.leverage)
+            ? num(state.leverage) : null}
+          onSubmit={value => onAction(() => cryptoApi.leverage(symbol, String(value)))} />
       </div>
       {!flat && <p className="mb-2 text-[11px] text-muted">보유 중 레버리지 변경 불가</p>}
 
