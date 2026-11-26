@@ -265,6 +265,6 @@ def test_live_exposure_records_its_last_signed_read(monkeypatch) -> None:
     first = live.recent_exposure("MAGICUSDT", 30_000)
     again = live.recent_exposure("MAGICUSDT", 30_000)
     assert first.position_amt == again.position_amt == Decimal(3)
-    assert calls == ["position_risk", "open_orders"]
+    assert calls == ["position_risk", "open_orders", "open_algo_orders"]
     live.exposure("MAGICUSDT")                          # the scan's read is never cached
-    assert calls == ["position_risk", "open_orders"] * 2
+    assert calls == ["position_risk", "open_orders", "open_algo_orders"] * 2

@@ -719,6 +719,21 @@ class OrderRequest(BaseModel):
     symbol: str | None = None
 
 
+class RestingOrderRequest(BaseModel):
+    """A limit entry (`kind="LIMIT"`, with `price` and `qty`) or a take profit / stop loss
+    (`kind="TAKE_PROFIT"` / `"STOP_LOSS"`, with `price` as the mark trigger)."""
+    kind: str
+    side: str
+    price: str
+    qty: str | None = None
+    symbol: str | None = None
+
+
+class CancelRestingRequest(BaseModel):
+    order_id: str
+    symbol: str | None = None
+
+
 class LeverageRequest(BaseModel):
     leverage: str
     symbol: str | None = None
@@ -1036,6 +1051,60 @@ def create_app() -> FastAPI:
                     return error(409, str(rejection["code"]), f"{rejection['message']}{done}")
         return jsonable({"symbol": session.config.instrument.symbol,
                          "events": events, "state": session.snapshot()})
+
+    def _resting_command(symbol: str | None, build: Any) -> Any:
+        """Run one resting-order command on the tape, the way `order` runs a market order: on
+        the quote it is judged against, inside the HOT in-flight guard."""
+        session, failure = paper_session(symbol)
+        if failure is not None:
+            return failure
+        feed, feed_failure = paper_feed(symbol)
+        if feed_failure is not None:
+            return feed_failure
+        if session.config.instrument.symbol != feed.symbol:
+            return error(500, "SYMBOL_MISMATCH",
+                         f"엔진({session.config.instrument.symbol})과 피드({feed.symbol})의 심볼이 다릅니다.")
+        quote = feed.quote()
+        if quote is None:
+            return error(409, "NO_QUOTE", "no live quote yet; the feed has not delivered a book and mark")
+        try:
+            payload = build(quote.ts_ms, len(session.tape))
+        except ValueError as exc:
+            return error(400, "INVALID_REQUEST", str(exc))
+        instrument = session.config.instrument.symbol
+        with hot_slot.paper_in_flight.sending(instrument, unknown_on_error=False):
+            if hot_slot.replacing == instrument:
+                return error(409, "HOT_REPLACING", "HOT 심볼 교체가 진행 중이라 주문을 보내지 않았습니다.")
+            result = session.command(payload, quote=quote)
+        if result["rejection"] is not None:
+            return error(409, str(result["rejection"]["code"]), str(result["rejection"]["message"]))
+        return jsonable({"symbol": instrument, "events": result["events"],
+                         "state": session.snapshot()})
+
+    @app.post("/api/crypto/resting")
+    async def place_resting(request: RestingOrderRequest) -> Any:
+        kind = request.kind.upper()
+        side = request.side.upper()
+
+        def build(ts: int, count: int) -> dict[str, Any]:
+            price = _decimal(request.price, "price")
+            order_id = f"{kind.lower()}-{ts}-{count}"
+            if kind == "LIMIT":
+                if request.qty in (None, ""):
+                    raise ValueError("qty is required for a limit entry")
+                return {"command": "PLACE_LIMIT", "ts_ms": ts, "order_id": order_id,
+                        "side": side, "price": str(price), "qty": str(_decimal(request.qty, "qty"))}
+            if kind in ("TAKE_PROFIT", "STOP_LOSS"):
+                return {"command": "PLACE_PROTECTION", "ts_ms": ts, "order_id": order_id,
+                        "kind": kind, "side": side, "trigger_price": str(price)}
+            raise ValueError(f"kind must be LIMIT, TAKE_PROFIT or STOP_LOSS, got {kind!r}")
+
+        return _resting_command(request.symbol, build)
+
+    @app.post("/api/crypto/resting/cancel")
+    async def cancel_resting(request: CancelRestingRequest) -> Any:
+        return _resting_command(request.symbol, lambda ts, _count: {
+            "command": "CANCEL_RESTING", "ts_ms": ts, "order_id": request.order_id})
 
     @app.post("/api/crypto/leverage")
     async def leverage(request: LeverageRequest) -> Any:

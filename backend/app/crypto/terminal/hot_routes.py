@@ -103,7 +103,8 @@ SLOT_PATH_ENV = "CRYPTO_HOT_SLOT_PATH"
 class PaperExposure:
     """The paper engine's exposure on one symbol: its position and its orders in flight.
 
-    Paper orders are market orders filled in the same call, so there is never a resting one.
+    Resting orders (limit entries, take profit, stop loss) count as open orders: a symbol with a
+    plan waiting on a price is not flat, even with no position yet.
 
     No session is flat only when the symbol has never traded. A run directory on disk with no
     session behind it is a run that failed to recover at boot (a refused replay, say), and its
@@ -118,9 +119,12 @@ class PaperExposure:
             if (runtime.root / f"{runtime.base_config.run_id}-{symbol}").exists():
                 raise RuntimeError(f"{symbol} has a paper run on disk that is not loaded")
             qty = Decimal(0)
+            resting = 0
         else:
             qty = session.engine.account.position.signed_qty
-        return SymbolExposure(symbol, Decimal(qty), 0, controller.paper_in_flight.count(symbol))
+            resting = len(session.engine.resting.orders)
+        return SymbolExposure(symbol, Decimal(qty), resting,
+                              controller.paper_in_flight.count(symbol))
 
 
 paper_exposure = PaperExposure()

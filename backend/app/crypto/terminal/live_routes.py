@@ -97,6 +97,22 @@ class LiveLeverageRequest(BaseModel):
     symbol: str | None = None
 
 
+class LiveRestingRequest(BaseModel):
+    """A limit entry (`kind="LIMIT"`, `price` and `qty`) or a take profit / stop loss
+    (`kind="TAKE_PROFIT"` / `"STOP_LOSS"`, `price` as the mark trigger). See `live.resting`."""
+    kind: str
+    side: str
+    price: str
+    qty: str | None = None
+    symbol: str | None = None
+
+
+class LiveRestingCancelRequest(BaseModel):
+    source: str
+    order_id: str
+    symbol: str | None = None
+
+
 class LiveArmRequest(BaseModel):
     """The confirmation phrase is required verbatim; see `live.arm.CONFIRMATION`."""
     confirmation: str = ""
@@ -133,6 +149,11 @@ class SymbolRuntime:
     capability: LeverageCapability
     bootstrap: BootstrapOutcome | None = None
     performance: ManualLivePerformance | None = None
+
+
+#: How often the background reconcile reads a symbol that has resting orders: two weight-1
+#: list reads and one position read. Only symbols with something resting are read at all.
+RESTING_WATCH_INTERVAL_S = 5.0
 
 
 class LiveRuntime:
@@ -176,6 +197,10 @@ class LiveRuntime:
         self.root: Path | None = None
         self.stream: UserDataStream | None = None
         self._lock = threading.Lock()
+        #: Reconciles every symbol that has resting orders of this terminal's, so a take profit
+        #: that fires with no screen open still cancels what the finished plan left behind.
+        self._resting_stop = threading.Event()
+        self._resting_thread: threading.Thread | None = None
 
     def stream_enabled(self) -> bool:
         return os.environ.get(STREAM_ENV, "on").lower() not in {"off", "0", "false"}
@@ -228,6 +253,26 @@ class LiveRuntime:
 
     def _default_symbol(self) -> str:
         return self.config.symbol if self.config is not None else DEFAULT_SYMBOL
+
+    def start_resting_watch(self, interval_s: float = RESTING_WATCH_INTERVAL_S) -> None:
+        if self._resting_thread is not None and self._resting_thread.is_alive():
+            return
+        self._resting_stop.clear()
+
+        def loop() -> None:
+            while not self._resting_stop.wait(interval_s):
+                for entry in list(self.symbols.values()):
+                    resting = getattr(entry.adapter, "resting", None)
+                    if resting is None or not resting.tracked:
+                        continue
+                    try:
+                        resting.reconcile()
+                    except Exception:  # noqa: BLE001 - the next pass tries again; the screen reads its own
+                        continue
+
+        self._resting_thread = threading.Thread(target=loop, daemon=True,
+                                                name="binance-resting-watch")
+        self._resting_thread.start()
 
     def _adopt(self, adapter: BinanceLiveAdapter) -> SymbolRuntime:
         """Wrap an adapter that was built elsewhere in the per-symbol shape.
@@ -372,6 +417,8 @@ class LiveRuntime:
         self.exit_guard.start()
 
     def shutdown(self) -> None:
+        self._resting_stop.set()
+        self._resting_thread = None
         if self.exit_guard is not None:
             self.exit_guard.stop()
         if self.stream is not None:
@@ -529,8 +576,11 @@ class LiveExposure:
         assert client is not None
         rows = client.call("position_risk", {"symbol": symbol})
         orders = client.call("open_orders", {"symbol": symbol})
-        if not isinstance(rows, list) or not isinstance(orders, list):
-            raise RuntimeError("positionRisk/openOrders response shape changed")
+        # A take profit or stop loss is an algo order and is not in `openOrders`.
+        algos = client.call("open_algo_orders", {"symbol": symbol})
+        if not isinstance(rows, list) or not isinstance(orders, list) or not isinstance(algos, list):
+            raise RuntimeError("positionRisk/openOrders/openAlgoOrders response shape changed")
+        orders = [*orders, *algos]
         amount = Decimal(0)
         for row in rows:
             if isinstance(row, dict) and row.get("symbol") == symbol:
@@ -907,6 +957,89 @@ async def binance_order(request: LiveOrderRequest) -> Any:
         return error(502, "BINANCE_ERROR", exc.message)
     adapter.resync()
     return jsonable({"symbol": entry.symbol, "plan": plan.view(), "response": result})
+
+
+#: Binance codes a resting order can come back with, in the operator's words.
+RESTING_EXCHANGE_CODES = {
+    -2019: ("INSUFFICIENT_MARGIN", "Binance가 증거금 부족으로 거부했습니다."),
+    -2021: ("WOULD_TRIGGER_NOW", "Binance가 바로 발동될 가격이라 거부했습니다."),
+    -5022: ("WOULD_FILL_NOW", "바로 체결될 가격이라 Binance가 지정가 예약을 거부했습니다."),
+    -4120: ("CONDITIONAL_ENDPOINT", "Binance가 조건부 주문 경로를 거부했습니다."),
+    -2011: ("UNKNOWN_ORDER", "이미 체결되었거나 취소된 주문입니다."),
+}
+
+
+def _resting_failure(exc: Exception) -> JSONResponse:
+    if isinstance(exc, OrderRefused):
+        return error(409, exc.code, exc.message)
+    if isinstance(exc, TradingDisabled):
+        return error(409, "LIVE_TRADING_DISABLED", str(exc))
+    assert isinstance(exc, BinanceError)
+    if exc.code in RESTING_EXCHANGE_CODES:
+        code, message = RESTING_EXCHANGE_CODES[exc.code]
+        return error(409, code, f"{message} ({exc.message})")
+    if exc.status == 0:
+        return error(504, "BINANCE_TIMEOUT",
+                     "Binance 응답이 없습니다. 주문이 걸렸는지 목록을 새로고침해 확인하세요.")
+    return error(502, "BINANCE_ERROR", exc.message)
+
+
+@app.get("/api/crypto/binance/resting")
+async def binance_resting(symbol: str | None = None) -> Any:
+    """Open limit and algo orders on the symbol, this terminal's and the Binance app's. Reading
+    it also records fills of tracked orders and runs the flat-position cleanup."""
+    entry, failure = _entry(symbol)
+    if failure is not None:
+        return failure
+    assert entry is not None
+    try:
+        return jsonable(entry.adapter.resting.view())
+    except (BinanceError, OrderRefused, TradingDisabled) as exc:
+        return _resting_failure(exc)
+
+
+@app.post("/api/crypto/binance/resting")
+async def binance_place_resting(request: LiveRestingRequest) -> Any:
+    entry, failure = _entry(request.symbol)
+    if failure is not None:
+        return failure
+    assert entry is not None
+    resting = entry.adapter.resting
+    kind = request.kind.upper()
+    try:
+        with live_in_flight.sending(entry.symbol):
+            if hot_slot.replacing == entry.symbol:
+                return error(409, "HOT_REPLACING", "HOT 심볼 교체가 진행 중이라 주문을 보내지 않았습니다.")
+            if kind == "LIMIT":
+                if request.qty in (None, ""):
+                    return error(400, "QTY_REQUIRED", "지정가 진입에는 수량이 필요합니다.")
+                result = resting.place_limit(side=request.side, price=request.price,
+                                             qty=request.qty, symbol=request.symbol or entry.symbol)
+            else:
+                result = resting.place_protection(kind=kind, side=request.side, price=request.price,
+                                                  symbol=request.symbol or entry.symbol)
+    except (BinanceError, OrderRefused, TradingDisabled) as exc:
+        return _resting_failure(exc)
+    live_runtime.start_resting_watch()
+    entry.adapter.resync()
+    return jsonable({"symbol": entry.symbol, **result})
+
+
+@app.post("/api/crypto/binance/resting/cancel")
+async def binance_cancel_resting(request: LiveRestingCancelRequest) -> Any:
+    entry, failure = _entry(request.symbol)
+    if failure is not None:
+        return failure
+    assert entry is not None
+    try:
+        with live_in_flight.sending(entry.symbol):
+            result = entry.adapter.resting.cancel(source=request.source.upper(),
+                                                  order_id=request.order_id,
+                                                  symbol=request.symbol or entry.symbol)
+    except (BinanceError, OrderRefused, TradingDisabled) as exc:
+        return _resting_failure(exc)
+    entry.adapter.resync()
+    return jsonable({"symbol": entry.symbol, **result})
 
 
 @app.post("/api/crypto/binance/leverage")

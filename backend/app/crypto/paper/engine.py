@@ -21,6 +21,7 @@ from .book import BookSide, NoLiquidity, Quote, walk_book
 from .config import PAPER_LEVERAGE_CEILING_FLOOR, PaperRunConfig
 from .instrument import RiskTierTable
 from .ledger import EventType, InputKind, InputTape, Ledger
+from . import resting
 from .state import (
     AUTO_OFF, AUTO_ON, EMERGENCY, EMERGENCY_ON, EMERGENCY_RELEASE, POSITION_FLAT,
     TerminalState, TransitionRejected,
@@ -98,6 +99,8 @@ class PaperEngine:
         self.liquidation_count = 0
         self.funding_grid_mismatches = 0
         self.funding_catch_ups = 0
+        #: Limit entries, take profit and stop loss waiting on a price (`paper.resting`).
+        self.resting = resting.RestingBook()
         self._started = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -126,6 +129,7 @@ class PaperEngine:
         self.last_market_ts_ms = quote.ts_ms
         self._settle_funding(quote, previous_ts)
         self.account.position.observe_excursion(quote.mark_price)
+        resting.evaluate(self, quote)
         self._check_liquidation(quote)
         self.account.assert_invariants(quote.mark_price)
 
@@ -396,10 +400,124 @@ class PaperEngine:
             max_adverse_excursion=mae, max_favourable_excursion=mfe,
             mae_mark_price=mae_price, mfe_mark_price=mfe_price,
             cost_class_note="gross_pnl is fill based; fee is the only cash charge here")
+        if closed_out:
+            resting.close_out(self, ts_ms)
         if closed_out and self.state.mode == "AUTO_STOPPING":
             previous = self.state.transition(POSITION_FLAT)
             self.ledger.append(ts_ms=ts_ms, event_type=EventType.MODE_CHANGE, action=POSITION_FLAT,
                                previous_mode=previous, mode=self.state.mode, reason="FLAT_REACHED")
+
+    # ------------------------------------------------------------------ resting orders
+
+    def _resting_reject(self, ts_ms: int, request_id: str, code: str, message: str,
+                        **payload: Any) -> None:
+        self.ledger.append(ts_ms=ts_ms, event_type=EventType.ORDER_REJECTED, request_id=request_id,
+                           code=code, message=message, **payload)
+        raise OrderRejected(code, message)
+
+    def place_limit(self, *, ts_ms: int, order_id: str, side: str, price: Decimal,
+                    qty: Decimal) -> dict[str, Any]:
+        """A post-only limit entry. Checked now against the book it would rest on; filled later
+        by `resting.evaluate`, which checks margin again at the fill."""
+        quote = self._require_quote()
+        spec = self.config.instrument
+        position = self.account.position
+        request_id = f"limit-{order_id}"
+        payload = {"side": side, "qty": qty, "price": price, "intent": "OPEN",
+                   "order_type": "LIMIT", "resting_order_id": order_id}
+
+        def refuse(code: str, message: str) -> None:
+            self._resting_reject(ts_ms, request_id, code, message, **payload)
+
+        if side not in {SIDE_LONG, SIDE_SHORT}:
+            refuse("UNKNOWN_SIDE", f"unknown side {side}")
+        blocked = self.state.blocks_new_entry_reason()
+        if blocked is not None:
+            refuse(blocked, f"new entries are blocked in {self.state.mode}")
+        if order_id in self.resting.orders:
+            refuse("DUPLICATE_ORDER_ID", f"order {order_id} already rests")
+        if len(self.resting.entries()) >= resting.MAX_RESTING_ENTRIES:
+            refuse("TOO_MANY_RESTING", f"at most {resting.MAX_RESTING_ENTRIES} limit entries can rest")
+        if not position.is_flat and position.side != side:
+            refuse("REVERSE_NOT_ALLOWED", f"position is {position.side}; a {side} entry would reverse it")
+        other = next((order for order in self.resting.orders.values() if order.side != side), None)
+        if other is not None:
+            refuse("SIDE_CONFLICT", f"a {other.side} {other.kind} already rests; one plan has one side")
+        if price <= 0 or not resting.on_tick(price, spec.tick_size):
+            refuse("PRICE_OFF_GRID", f"price {price} is not on the {spec.tick_size} tick")
+        if qty <= 0:
+            refuse("QTY_NOT_POSITIVE", "quantity must be positive")
+        if qty < spec.min_order_qty:
+            refuse("QTY_BELOW_MINIMUM", f"quantity {qty} is below minOrderQty {spec.min_order_qty}")
+        if (qty / spec.qty_step) % 1 != 0:
+            refuse("QTY_OFF_GRID", f"quantity {qty} is not on the {spec.qty_step} grid")
+        if qty > spec.max_order_qty:
+            refuse("QTY_ABOVE_MAXIMUM", f"quantity {qty} exceeds maxOrderQty {spec.max_order_qty}")
+        if price * qty < spec.min_notional_value:
+            refuse("NOTIONAL_BELOW_MINIMUM",
+                   f"notional {price * qty} is below minNotionalValue {spec.min_notional_value}")
+        crosses = ((side == SIDE_LONG and quote.best_ask is not None and price >= quote.best_ask)
+                   or (side == SIDE_SHORT and quote.best_bid is not None and price <= quote.best_bid))
+        if crosses:
+            refuse("WOULD_FILL_NOW", "the limit price is through the book and would fill now")
+        margin = price * qty / self.leverage + self._fee_for(price, qty, "MAKER")
+        if margin > self.account.available_balance:
+            refuse("INSUFFICIENT_MARGIN",
+                   f"requires {margin} but available balance is {self.account.available_balance}")
+        order = resting.RestingOrder(order_id=order_id, kind=resting.LIMIT, side=side, price=price,
+                                     qty=qty, created_ts_ms=ts_ms)
+        self.resting.orders[order_id] = order
+        self.ledger.append(ts_ms=ts_ms, event_type=resting.EVENT_PLACED, **order.view(),
+                           leverage=self.leverage, best_bid=quote.best_bid,
+                           best_ask=quote.best_ask, mark_price=quote.mark_price)
+        return order.view()
+
+    def place_protection(self, *, ts_ms: int, order_id: str, kind: str, side: str,
+                         trigger_price: Decimal) -> dict[str, Any]:
+        """A take profit or stop loss that closes the whole position on the mark price. A second
+        one of the same kind replaces the first, so there is never a moment with neither."""
+        quote = self._require_quote()
+        spec = self.config.instrument
+        position = self.account.position
+        mark = quote.mark_price
+        request_id = f"{kind.lower()}-{order_id}"
+        payload = {"side": side, "kind": kind, "trigger_price": trigger_price,
+                   "resting_order_id": order_id}
+
+        def refuse(code: str, message: str) -> None:
+            self._resting_reject(ts_ms, request_id, code, message, **payload)
+
+        if kind not in resting.PROTECTION_KINDS:
+            refuse("UNKNOWN_KIND", f"unknown protection {kind}")
+        if side not in {SIDE_LONG, SIDE_SHORT}:
+            refuse("UNKNOWN_SIDE", f"unknown side {side}")
+        if order_id in self.resting.orders:
+            refuse("DUPLICATE_ORDER_ID", f"order {order_id} already rests")
+        if position.is_flat:
+            if not any(order.side == side for order in self.resting.entries()):
+                refuse("NOTHING_TO_PROTECT", f"there is no {side} position or {side} limit entry")
+        elif position.side != side:
+            refuse("SIDE_CONFLICT", f"position is {position.side}, not {side}")
+        if trigger_price <= 0 or not resting.on_tick(trigger_price, spec.tick_size):
+            refuse("PRICE_OFF_GRID", f"trigger {trigger_price} is not on the {spec.tick_size} tick")
+        probe = resting.RestingOrder(order_id=order_id, kind=kind, side=side, price=trigger_price,
+                                     qty=None, created_ts_ms=ts_ms)
+        if resting.protection_hit(probe, mark):
+            refuse("WOULD_TRIGGER_NOW", f"the trigger {trigger_price} is already reached by mark {mark}")
+        previous = self.resting.protection(kind)
+        self.resting.orders[order_id] = probe
+        self.ledger.append(ts_ms=ts_ms, event_type=resting.EVENT_PLACED, **probe.view(),
+                           mark_price=mark, replaces=previous.order_id if previous else None)
+        if previous is not None:
+            resting.cancel(self, previous.order_id, ts_ms=ts_ms, reason="REPLACED")
+        return probe.view()
+
+    def cancel_resting(self, *, ts_ms: int, order_id: str) -> dict[str, Any]:
+        order = resting.cancel(self, order_id, ts_ms=ts_ms, reason="OPERATOR")
+        if order is None:
+            self._resting_reject(ts_ms, f"cancel-{order_id}", "UNKNOWN_ORDER",
+                                 f"no resting order {order_id}", resting_order_id=order_id)
+        return order.view()  # type: ignore[union-attr]
 
     # ------------------------------------------------------------------ controls
 
@@ -473,6 +591,8 @@ class PaperEngine:
             preserved_funding=self.account.cumulative_funding_paid,
             reset_count=self.account.reset_count, mode=self.state.mode,
             starting_capital_usdt=self.account.starting_capital_usdt)
+        for order_id in list(self.resting.orders):
+            resting.cancel(self, order_id, ts_ms=ts_ms, reason="ACCOUNT_RESET")
         self.account.assert_invariants(mark)
         return {"before_equity": before, "after_equity": after,
                 "reset_count": self.account.reset_count}
@@ -480,6 +600,10 @@ class PaperEngine:
     def emergency_close(self, *, ts_ms: int, reason: str = "EMERGENCY") -> dict[str, Any]:
         """Close whatever is open, and report a failure instead of swallowing it (E4)."""
         if self.account.position.is_flat:
+            # Nothing to close, but a resting entry would open a position after the operator
+            # asked for everything to stop.
+            for order_id in list(self.resting.orders):
+                resting.cancel(self, order_id, ts_ms=ts_ms, reason=reason)
             return {"closed": None, "failed": None}
         position = self.account.position
         side = position.side
@@ -525,6 +649,7 @@ class PaperEngine:
             "funding_grid_mismatches": self.funding_grid_mismatches,
             "funding_catch_ups": self.funding_catch_ups,
             "ledger_event_count": len(self.ledger.events),
+            "resting_orders": self.resting.view(),
         }
 
 
@@ -571,6 +696,24 @@ def apply_tape_record(engine: PaperEngine, record: dict[str, Any]) -> None:
                                  reason=payload.get("reason", "USER_RESET"))
         except (OrderRejected, ValueError):
             pass  # the refusal is not a ledger event, and a replay must not diverge here
+    elif command == "PLACE_LIMIT":
+        try:
+            engine.place_limit(ts_ms=ts_ms, order_id=str(payload["order_id"]), side=payload["side"],
+                               price=Decimal(str(payload["price"])), qty=Decimal(str(payload["qty"])))
+        except (OrderRejected, ValueError):
+            pass
+    elif command == "PLACE_PROTECTION":
+        try:
+            engine.place_protection(ts_ms=ts_ms, order_id=str(payload["order_id"]),
+                                    kind=payload["kind"], side=payload["side"],
+                                    trigger_price=Decimal(str(payload["trigger_price"])))
+        except (OrderRejected, ValueError):
+            pass
+    elif command == "CANCEL_RESTING":
+        try:
+            engine.cancel_resting(ts_ms=ts_ms, order_id=str(payload["order_id"]))
+        except OrderRejected:
+            pass
     elif command == "EMERGENCY_CLOSE":
         engine.emergency_close(ts_ms=ts_ms, reason=payload.get("reason", "EMERGENCY"))
     else:

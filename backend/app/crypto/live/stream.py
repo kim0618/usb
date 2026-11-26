@@ -50,8 +50,10 @@ from .rest import BinanceError, BinanceFuturesClient
 #: keepalive is not a dropped stream.
 KEEPALIVE_INTERVAL_S = 1_800
 #: Frames that mean the account changed. Anything else is counted and ignored.
+#: `ALGO_UPDATE` is the take profit / stop loss lifecycle (placed, triggered, cancelled), which
+#: the algo service reports separately from `ORDER_TRADE_UPDATE` since 2025-12-09.
 ACCOUNT_EVENTS = ("ACCOUNT_UPDATE", "ORDER_TRADE_UPDATE", "ACCOUNT_CONFIG_UPDATE",
-                  "MARGIN_CALL", "TRADE_LITE")
+                  "MARGIN_CALL", "TRADE_LITE", "ALGO_UPDATE")
 EXPIRED_EVENT = "listenKeyExpired"
 RECV_TIMEOUT_S = 30.0
 

@@ -40,6 +40,7 @@ from .liquidation import estimate as estimate_liquidation
 from .preview import round_trip
 from .rest import BinanceError, BinanceFuturesClient
 from .sizing import check as sizing_check, held_notional, presets as sizing_presets
+from .resting import LiveResting
 from .stream import UserDataStream
 
 PAPER = "PAPER"
@@ -153,6 +154,8 @@ class BinanceLiveAdapter:
         #: the BTC screen had already consumed the flag. Each adapter therefore keeps its own
         #: flag, set by the stream's fan-out and cleared only by its own full read.
         self._stream_dirty = False
+        #: Limit entries, take profit and stop loss on this symbol (`live.resting`).
+        self.resting = LiveResting(self)
 
     # ------------------------------------------------------------------ snapshot
 

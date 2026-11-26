@@ -626,9 +626,10 @@ def test_a_hot_run_traded_beside_a_btc_position_recovers(paper, tmp_path) -> Non
 # --------------------------------------------------------------------------- Binance (LIVE)
 
 class FakeLiveClient:
-    def __init__(self, rows=None, orders=None, fail=False) -> None:
+    def __init__(self, rows=None, orders=None, fail=False, algos=None) -> None:
         self.rows = rows or []
         self.orders = orders or []
+        self.algos = algos or []
         self.fail = fail
         self.calls: list[tuple[str, dict]] = []
 
@@ -640,6 +641,8 @@ class FakeLiveClient:
             return [r for r in self.rows if r["symbol"] == params.get("symbol")]
         if name == "open_orders":
             return [o for o in self.orders if o["symbol"] == params.get("symbol")]
+        if name == "open_algo_orders":
+            return [o for o in self.algos if o["symbol"] == params.get("symbol")]
         raise AssertionError(name)
 
 
@@ -671,6 +674,14 @@ def test_live_exposure_counts_hot_position_and_orders(live) -> None:
     lr = live(client)
     exposure = lr.live_exposure.exposure(HOT_A)
     assert exposure.position_amt == Decimal(25) and exposure.open_orders == 1
+
+
+def test_a_resting_stop_alone_counts_as_an_open_order(live) -> None:
+    """A take profit or stop loss is an algo order and is not in openOrders: a flat symbol
+    holding only a stop is still not free to be replaced."""
+    client = FakeLiveClient(algos=[{"symbol": HOT_A}])
+    exposure = live(client).live_exposure.exposure(HOT_A)
+    assert exposure.position_amt == 0 and exposure.open_orders == 1
 
 
 def test_live_exposure_failure_is_unknown_and_blocks(live) -> None:

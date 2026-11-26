@@ -275,3 +275,29 @@ def test_an_order_without_a_live_quote_is_refused_rather_than_filled(client: Tes
                            json={"side": "LONG", "intent": "OPEN", "qty": "0.010"})
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "NO_QUOTE"
+
+
+# ------------------------------------------------------------------ resting orders
+
+def test_a_limit_entry_and_a_stop_rest_through_the_api_and_cancel_removes_them(client: TestClient) -> None:
+    placed = client.post("/api/crypto/resting",
+                         json={"kind": "LIMIT", "side": "SHORT", "price": "101000.0", "qty": "0.002"})
+    assert placed.status_code == 200, placed.text
+    stop = client.post("/api/crypto/resting",
+                       json={"kind": "STOP_LOSS", "side": "SHORT", "price": "103000.0"})
+    assert stop.status_code == 200, stop.text
+    rows = client.get("/api/crypto/state").json()["resting_orders"]
+    assert [(row["kind"], row["price"]) for row in rows] == [("LIMIT", "101000.0"), ("STOP_LOSS", "103000.0")]
+
+    cancelled = client.post("/api/crypto/resting/cancel", json={"order_id": rows[0]["order_id"]})
+    assert cancelled.status_code == 200
+    assert [row["kind"] for row in cancelled.json()["state"]["resting_orders"]] == ["STOP_LOSS"]
+
+
+def test_a_limit_through_the_book_is_refused_with_its_code(client: TestClient) -> None:
+    response = client.post("/api/crypto/resting",
+                           json={"kind": "LIMIT", "side": "LONG", "price": "100000.1", "qty": "0.002"})
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "WOULD_FILL_NOW"
+    bad = client.post("/api/crypto/resting", json={"kind": "LIMIT", "side": "LONG", "price": "99000.0"})
+    assert bad.status_code == 400

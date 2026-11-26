@@ -186,6 +186,22 @@ class BinanceFuturesClient:
                 "close-only permission accepts only reduceOnly MARKET new_order")
         return self._dispatch(endpoint, params)
 
+    def call_cleanup(self, name: str, params: dict[str, Any]) -> Any:
+        """Narrow permission for the flat-position cleanup of this terminal's resting orders.
+
+        Cancel only, and only by this terminal's own client id: a cancel cannot open or grow a
+        position, and an order placed in the Binance app is never touched. The caller
+        (`LiveOrderRouter.cancel_resting_cleanup`) checks the deployment flag and that the
+        symbol is flat."""
+        endpoint = resolve(name)
+        key = {"cancel_order": "origClientOrderId", "cancel_algo_order": "clientAlgoId"}.get(endpoint.name)
+        client_id = params.get(key) if key else None
+        if (key is None or not isinstance(client_id, str) or not client_id.startswith("usbm-")
+                or "orderId" in params or "algoId" in params):
+            raise TradingDisabled(
+                "cleanup permission accepts only a cancel of this terminal's own order by client id")
+        return self._dispatch(endpoint, params)
+
     def _dispatch(self, endpoint: Endpoint, params: dict[str, Any] | None = None) -> Any:
         """One request, exactly as asked. Gates and retries belong to `call`."""
         request_params = dict(params or {})

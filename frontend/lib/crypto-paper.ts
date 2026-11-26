@@ -38,6 +38,12 @@ export type CryptoAccount = {
   own_wallet_balance?: string | null;
 };
 
+export type RestingKind = "LIMIT" | "TAKE_PROFIT" | "STOP_LOSS";
+export type PaperRestingOrder = {
+  order_id: string; kind: RestingKind; side: "LONG" | "SHORT"; price: string;
+  qty: string | null; created_ts_ms: number;
+};
+
 export type CryptoState = {
   recovery: Recovery | null;
   /** The instrument this snapshot is about, and the set the server permits. Returned so a
@@ -52,6 +58,8 @@ export type CryptoState = {
   /** The PAPER run's own leverage ceiling: never below 100x, never read from a Binance account.
    *  Absent on a server that predates it, when the instrument's ceiling applies. */
   paper_max_leverage?: string;
+  /** Limit entries, take profit and stop loss waiting on a price. Absent on an older server. */
+  resting_orders?: PaperRestingOrder[];
   run_id: string; engine_version: string; leverage: string; server_time_ms: number;
   started_at_ms: number | null; ledger_event_count: number; input_record_count: number;
   liquidation_count: number; funding_grid_mismatches: number; starting_capital_krw: string;
@@ -305,6 +313,13 @@ export const cryptoApi = {
           body: { side: "LONG" | "SHORT"; intent: "OPEN" | "CLOSE"; qty?: string; notional_usdt?: string }) =>
     request<{ state: CryptoState }>("/api/crypto/order",
       { method: "POST", body: JSON.stringify({ ...body, symbol }) }),
+  /** A limit entry (price + qty) or a take profit / stop loss (price = mark trigger). */
+  resting: (symbol: string, body: { kind: RestingKind; side: "LONG" | "SHORT"; price: string; qty?: string }) =>
+    request<{ state: CryptoState }>("/api/crypto/resting",
+      { method: "POST", body: JSON.stringify({ ...body, symbol }) }),
+  cancelResting: (symbol: string, orderId: string) =>
+    request<{ state: CryptoState }>("/api/crypto/resting/cancel",
+      { method: "POST", body: JSON.stringify({ order_id: orderId, symbol }) }),
   leverage: (symbol: string, leverage: string) =>
     request<{ state: CryptoState }>("/api/crypto/leverage",
       { method: "POST", body: JSON.stringify({ leverage, symbol }) }),
@@ -692,7 +707,8 @@ export function volumeSeries(candles: Candle[], up: string, down: string) {
 
 export type ChartOverlay = {
   id: string; price: number; label: string;
-  kind: "ENTRY" | "MARK" | "LIQUIDATION" | "RESISTANCE" | "SUPPORT" | "ASK_WALL" | "BID_WALL";
+  kind: "ENTRY" | "MARK" | "LIQUIDATION" | "RESISTANCE" | "SUPPORT" | "ASK_WALL" | "BID_WALL"
+    | "LIMIT_ENTRY" | "TAKE_PROFIT" | "STOP_LOSS";
   /** A context line's name ("저항"). */
   short?: string;
   /** A context line's tag on the chart: name, price and, for a level, its distance

@@ -138,6 +138,24 @@ ENDPOINTS: dict[str, Endpoint] = {endpoint.name: endpoint for endpoint in (
               "1 order rate limit, 0 IP", "trade/rest-api/New-Order"),
     _endpoint("set_leverage", "POST", "/fapi/v1/leverage", TRADE, "1",
               "trade/rest-api/Change-Initial-Leverage"),
+    # ---------------------------------------------------------------- resting orders
+    # A resting limit entry goes through `new_order` above (type=LIMIT, timeInForce=GTX) and is
+    # cancelled here. Take profit and stop loss cannot: since 2025-12-09 `/fapi/v1/order` refuses
+    # the conditional types with -4120 STOP_ORDER_SWITCH_ALGO (change log 2025-11-06), and they
+    # live in the algo service below. Paths and parameter names checked against the change log
+    # and Binance's connector (binance-connector-python, trade_api.py) on 2026-11-17.
+    _endpoint("cancel_order", "DELETE", "/fapi/v1/order", TRADE, "1",
+              "trade/rest-api/Cancel-Order"),
+    _endpoint("new_algo_order", "POST", "/fapi/v1/algoOrder", TRADE,
+              "1 order rate limit, 0 IP", "trade/rest-api/New-Algo-Order"),
+    _endpoint("cancel_algo_order", "DELETE", "/fapi/v1/algoOrder", TRADE, "1",
+              "trade/rest-api/Cancel-Algo-Order"),
+    # Algo orders are not in `openOrders`; a symbol with a resting stop reads "0 open orders"
+    # there. Both lists are read wherever the question is "is anything resting".
+    _endpoint("open_algo_orders", "GET", "/fapi/v1/openAlgoOrders", USER_DATA,
+              "1 with symbol, 40 without", "trade/rest-api/Current-All-Algo-Open-Orders"),
+    _endpoint("query_algo_order", "GET", "/fapi/v1/algoOrder", USER_DATA, "1",
+              "trade/rest-api/Query-Algo-Order"),
 )}
 
 #: Method/path pairs that must never be reachable from this process.

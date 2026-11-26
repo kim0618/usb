@@ -43,6 +43,7 @@ from .config import PaperRunConfig
 from .engine import PaperEngine, apply_tape_record
 from .instrument import RiskTierTable
 from .ledger import InputTape, Ledger
+from .resting import RestingBook
 from .state import TerminalState
 
 SEGMENT_DIR = "segments"
@@ -274,6 +275,8 @@ def capture(engine: PaperEngine, *, segment_index: int, tape_records: int,
             "liquidation_count": engine.liquidation_count,
             "funding_grid_mismatches": engine.funding_grid_mismatches,
             "started": engine._started,
+            # Absent from checkpoints taken before resting orders existed, which had none.
+            "resting_orders": engine.resting.dump(),
         },
         "account": {
             "starting_capital_usdt": str(account.starting_capital_usdt),
@@ -355,6 +358,7 @@ def restore(payload: dict[str, Any], config: PaperRunConfig, tiers: RiskTierTabl
     engine.liquidation_count = int(engine_payload["liquidation_count"])
     engine.funding_grid_mismatches = int(engine_payload["funding_grid_mismatches"])
     engine._started = bool(engine_payload["started"])
+    engine.resting = RestingBook.load(engine_payload.get("resting_orders"))
     return engine
 
 

@@ -99,6 +99,10 @@ export const OVERLAY_STYLE: Record<ChartOverlay["kind"], { color: string; lineSt
   // the defaults for a line with no order.
   ASK_WALL: { color: "rgba(244,63,94,0.35)", lineStyle: 0 },
   BID_WALL: { color: "rgba(20,184,166,0.35)", lineStyle: 0 },
+  // Resting orders: dashed, so a price that is waiting never reads as one already held.
+  LIMIT_ENTRY: { color: "#a78bfa", lineStyle: 2 },
+  TAKE_PROFIT: { color: "#22c55e", lineStyle: 2 },
+  STOP_LOSS: { color: "#ef4444", lineStyle: 2 },
 };
 
 /** A wall line's colours by how near it is on its side: 1 darkest, 2 middle, 3 lightest. The step

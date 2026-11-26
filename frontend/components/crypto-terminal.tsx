@@ -13,12 +13,14 @@ import {
 } from "@/components/crypto-live-terminal";
 import { HotCoinFinder, useHotSlot } from "@/components/crypto-hot-coins";
 import { currentPositionExecutions } from "@/lib/crypto-executions";
+import { RestingOrdersPanel } from "@/components/crypto-resting-orders";
+import { paperRestingRows, restingOverlays, useLiveResting, usePaperResting } from "@/lib/crypto-resting";
 import {
   OpenPositionsStrip, SymbolTabs, useOpenPositions, useSelectedSymbol, useSymbolVolatility,
 } from "@/components/crypto-symbol-tabs";
 import { DEFAULT_SYMBOL } from "@/lib/crypto-symbols";
 import type { ChartTimeframe } from "@/lib/crypto-paper";
-import { positionOpenedMs } from "@/lib/crypto-paper";
+import { cryptoApi, num, positionOpenedMs, positionOverlays } from "@/lib/crypto-paper";
 import type { ContextView } from "@/lib/btc-context";
 import { ARM_NOTE, LIVE_CHART_SOURCE_NOTE, LIVE_LOCK_NOTE, liveLeverageValidity, liveOverlays,
   liveTradeGate }
@@ -113,6 +115,8 @@ export function CryptoTerminal({ marketContext }: {
   const wide = useIsWide();
   const live = useLivePnl(source === "PAPER" && terminal.state?.account?.position_side != null, symbol);
   const binance = useBinanceLive(source === "BINANCE_LIVE", symbol);
+  const liveResting = useLiveResting(symbol, source === "BINANCE_LIVE");
+  const paperResting = usePaperResting(terminal.refresh);
   /** The position and price the context under the chart is measured from: the account on screen,
    *  read from the same objects its own chart lines are drawn from. Read only. */
   const contextView = useMemo<ContextView>(() => (source === "BINANCE_LIVE"
@@ -217,7 +221,8 @@ export function CryptoTerminal({ marketContext }: {
                 <LiveBookStrip account={account} />
                 {terminal.state && (
                   <ChartSection state={terminal.state} bars={terminal.bars} timeframe={timeframe}
-                    onTimeframe={setTimeframe} overlays={liveOverlays(account)}
+                    onTimeframe={setTimeframe}
+                    overlays={[...liveOverlays(account), ...restingOverlays(liveResting.rows)]}
                     note={LIVE_CHART_SOURCE_NOTE} executions={currentPositionExecutions(binance.executions)} />
                 )}
                 {/* Manual Market Context, read-only, directly under the chart.
@@ -246,6 +251,14 @@ export function CryptoTerminal({ marketContext }: {
                   onPreview={binance.requestPreview} gate={gate} onActivate={activate}
                   sizing={binance.sizing}
                   leverageInvalid={liveLeverageValidity(account, binance.leverage).message} />
+                <RestingOrdersPanel mode="LIVE" rows={liveResting.rows}
+                  positionSide={account.position && !account.position.is_flat ? account.position.side : null}
+                  mark={num(account.mark?.mark_price ?? null)} bid={num(account.book?.best_bid ?? null)}
+                  ask={num(account.book?.best_ask ?? null)} busy={liveResting.busy || binance.busy}
+                  error={liveResting.error} disabled={!gate.tradable}
+                  disabledNote="예약 주문도 실주문입니다. LIVE 거래를 활성화한 뒤 걸거나 취소할 수 있습니다."
+                  onPlace={order => liveResting.act(() => liveResting.place(order))}
+                  onCancel={row => liveResting.act(() => liveResting.cancel(row))} />
                 {account.position && !account.position.is_flat && (
                   // AUTO is out of scope for the multi-symbol step, so the guard still watches
                   // one instrument. On the others the server answers UNAVAILABLE with the
@@ -313,6 +326,16 @@ export function CryptoTerminal({ marketContext }: {
 
   const state = terminal.state;
   const openedMs = positionOpenedMs(terminal.events);
+  const restingRows = paperRestingRows(state.resting_orders);
+  const restingPanel = (
+    <RestingOrdersPanel mode="PAPER" rows={restingRows}
+      positionSide={state.account?.position_side ?? null}
+      mark={num(state.quote?.mark_price ?? null)} bid={num(state.quote?.best_bid ?? null)}
+      ask={num(state.quote?.best_ask ?? null)} busy={paperResting.busy || terminal.busy}
+      error={paperResting.error}
+      onPlace={order => paperResting.act(() => cryptoApi.resting(symbol, order))}
+      onCancel={row => paperResting.act(() => cryptoApi.cancelResting(symbol, row.id))} />
+  );
 
   return (
     <div className="mx-auto max-w-[1600px]">
@@ -336,7 +359,8 @@ export function CryptoTerminal({ marketContext }: {
       <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_360px] xl:items-start">
         <div className="space-y-3">
           <ChartSection state={state} bars={terminal.bars} timeframe={timeframe}
-            onTimeframe={setTimeframe} executions={currentPositionExecutions(terminal.executions)} />
+            onTimeframe={setTimeframe} executions={currentPositionExecutions(terminal.executions)}
+            overlays={[...positionOverlays(state), ...restingOverlays(restingRows)]} />
           {/* Manual Market Context, read-only, directly under the chart.
 
               In the left column on purpose: the right column is the order ticket's 360px and
@@ -350,6 +374,7 @@ export function CryptoTerminal({ marketContext }: {
           <div className="xl:hidden">
             <OrderTicket state={state} sizing={terminal.sizing} onAction={terminal.act}
               busy={terminal.busy} error={terminal.actionError} previewEnabled={!wide} />
+            <div className="mt-3">{restingPanel}</div>
           </div>
           {/* Wide layout keeps the full position panel under the chart; a phone has the card above. */}
           <div className="hidden xl:block">
@@ -362,6 +387,7 @@ export function CryptoTerminal({ marketContext }: {
         <div className="hidden xl:block">
           <OrderTicket state={state} sizing={terminal.sizing} onAction={terminal.act}
             busy={terminal.busy} error={terminal.actionError} previewEnabled={wide} />
+          <div className="mt-3">{restingPanel}</div>
         </div>
       </div>
 

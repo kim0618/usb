@@ -417,6 +417,30 @@ class LiveOrderRouter:
                      permission="AUTO_EXIT_CLOSE_ONLY", response=response)
         return response
 
+    def cancel_resting_cleanup(self, row: dict[str, Any], *, flat: bool) -> Any:
+        """Cancel one of this terminal's resting orders after the position went flat.
+
+        Independent of the manual arm, like the exit guard's close: the position closing is the
+        event, and the stop it leaves behind would act on the next position. It needs the
+        deployment flag, a flat symbol re-read now, and an order id this terminal wrote."""
+        if not self.config.trading_enabled:
+            raise OrderRefused(LIVE_TRADING_DISABLED, self._locked_message())
+        if not flat or not self.reader.position().is_flat:
+            raise OrderRefused("CLEANUP_POSITION_OPEN", "포지션이 다시 열려 있어 정리 취소를 하지 않았습니다.")
+        client_id = row.get("client_id")
+        if row.get("source") == "ORDER":
+            name, params = "cancel_order", {"symbol": self.config.symbol,
+                                            "origClientOrderId": client_id}
+        else:
+            name, params = "cancel_algo_order", {"clientAlgoId": client_id}
+        params["recvWindow"] = self.config.recv_window_ms
+        self._record(LiveEvent.ORDER_SENT, client_order_id=client_id,
+                     permission="RESTING_CLEANUP", endpoint=name, params=params)
+        response = self.client.call_cleanup(name, params)
+        self._record(LiveEvent.ORDER_RESULT, client_order_id=client_id,
+                     permission="RESTING_CLEANUP", endpoint=name, response=response)
+        return response
+
     # ------------------------------------------------------------------ leverage
 
     def set_leverage(self, leverage: int) -> dict[str, Any]:
