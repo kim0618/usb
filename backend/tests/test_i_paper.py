@@ -330,7 +330,8 @@ def test_lean_trades_nav_and_events_equal(lean_pair, tmp_path):
         if not research:
             payload = ''.join(ST.canon(e) + '\n' for e in b['events'])
             assert len(b['events']) == 462
-            assert hashlib.sha256(payload.encode()).hexdigest() == 'c579744396e33ed891e7ebd2190b325a9eded2ec04e70c78995fb8dcccbb8059'
+            # 2026-12-03: SIGNAL rows sort at their exec session (old order c5797443... ; same rows, 24 NAV/SIGNAL swaps)
+            assert hashlib.sha256(payload.encode()).hexdigest() == '703df52a2f5f6ab721a0caa9a50cd8ac8d28e27422d2ca02fad9e5d0869211fe'
     EN.compute(lm, CAL, LAUNCH, AS_OF, None, _research_keep_v2_continuity=True, **kw)
     run = lm.simulate21("MOM12_2", 40)
     pd.DataFrame(run["trades"], columns=["exec", "side", "ticker", "shares", "notional", "cost"]).to_csv(tmp_path / "t.csv", index=False)

@@ -27,6 +27,17 @@ TYPE_ORDER = {"SIGNAL": 0, "CONTINUITY_LINKED": 1, "PRICE_STOP_HELD": 2, "CONTIN
               "OVERLAY_OBS": 6, "NAV": 7}
 
 
+def stream_key(e: dict[str, Any]) -> tuple[str, int, int]:
+    """Order of the verified event stream.
+
+    A SIGNAL row is placed at its execution session, not at its signal session: a signal is kept out
+    of the stream while pending (exec None), so placing it at the signal session would insert it before
+    that session's already stored NAV on the next run and break the stored prefix (2026-11-30 signal,
+    run of 2026-12-01). The signal session itself stays in ``session``."""
+    at = e["exec"] if e["type"] == "SIGNAL" and e.get("exec") else e["session"]
+    return (at, TYPE_ORDER[e["type"]], e.get("seq", 0))
+
+
 def r6(x: float) -> float:
     return round(float(x), 6)
 
@@ -189,7 +200,7 @@ def compute(m21: Any, cal: MarketCalendar, launch: date, as_of: date, sic_store=
             prev_list = list(r["holdings_list"])
         if s in nav.index:
             events.append({"type": "NAV", "session": s, "nav": r6(nav.loc[s])})
-    events.sort(key=lambda e: (e["session"], TYPE_ORDER[e["type"]], e.get("seq", 0)))
+    events.sort(key=stream_key)
     result["events"] = [e for e in events if not (e["type"] == "SIGNAL" and e["exec"] is None)]
     result["flags"] = dict(run["flags"])
     # recorded differences to the frozen V2.1 continuity (kept out of the verified event stream: the V2 table
