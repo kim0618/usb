@@ -12,6 +12,10 @@ DATA_INCOMPLETE = "DATA_INCOMPLETE"
 SOURCE_REFUSAL_CODES = frozenset({"INVALID_SYMBOL", "MARKET_DATA_UNAVAILABLE"})
 #: Kiwoom's generic rejection envelope. 1903 (mapping) also arrives under it, with a subcode.
 GENERIC_REJECTION_RETURN_CODE = "7"
+#: Return codes E finalization retries: 7 (generic rejection) and, since 2026-12-01, 6 ("내부 호출시 오류가
+#: 발생하였습니다[3003](-995:fail to getConnection ax_fid)", Kiwoom's internal connection failure). Both come
+#: as HTTP 200 with no subcode; 6 blocked the 12/01 and 12/02 E decisions unretried.
+RETRYABLE_RETURN_CODES = frozenset({"6", GENERIC_REJECTION_RETURN_CODE})
 FIELDS = ("provider", "error_class", "error_code", "error_category", "error_message", "provider_code",
           "http_status", "provider_return_code", "provider_subcode", "sanitized_return_msg")
 #: Retry bookkeeping a phase may add to a detail; carried through a snapshot only when present.
@@ -68,13 +72,13 @@ def classify(error: BaseException, *, provider: str = "KIWOOM") -> ProviderError
 
 
 def generic_rejection(error: BaseException) -> bool:
-    """Kiwoom's bare generic rejection: HTTP 200, return_code 7, no subcode, not a mapping error and
-    not an explicit refusal. The only provider answer the E finalization retries."""
+    """Kiwoom's bare transient rejection: HTTP 200, return_code 7 or 6 (``RETRYABLE_RETURN_CODES``), no
+    subcode, not a mapping error and not an explicit refusal. The only provider answer the E finalization retries."""
     return (getattr(error, "provider", None) == "KIWOOM"
             and getattr(error, "error_category", None) == TRANSIENT_PROVIDER_ERROR
             and getattr(error, "code", None) == "MARKET_DATA_UNAVAILABLE"
             and getattr(error, "http_status", None) == 200
-            and str(getattr(error, "provider_return_code", None)) == GENERIC_REJECTION_RETURN_CODE
+            and str(getattr(error, "provider_return_code", None)) in RETRYABLE_RETURN_CODES
             and getattr(error, "provider_subcode", None) is None)
 
 

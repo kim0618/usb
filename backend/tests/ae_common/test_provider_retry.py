@@ -50,6 +50,9 @@ def kiwoom(handler, **kwargs):
     ({"return_code": 7, "return_msg": "[2001:other subcode]"}, False),                 # a subcode: not generic
     ({"return_code": 7, "return_msg": "종목코드 오류"}, False),                         # INVALID_SYMBOL
     ({"return_code": 7, "error_code": "MARKET_DATA_UNAVAILABLE"}, False),             # explicit refusal
+    ({"return_code": 6, "return_msg": "내부 호출시 오류가 발생하였습니다[3003](-995:fail to getConnection ax_fid)"}, True),
+    ({"return_code": 6}, True),
+    ({"return_code": 6, "return_msg": "[1903:종목 정보가 없습니다]"}, False),          # mapping under 6
     ({"return_code": 5, "return_msg": "other"}, False),
 ])
 def test_only_the_bare_generic_rejection_is_retryable(answer, retryable):
