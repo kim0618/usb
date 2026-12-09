@@ -111,6 +111,58 @@ export function pendingTriggerProblem(kind: "TAKE_PROFIT" | "STOP_LOSS", side: R
   return `${name}은 지정가 진입 ${edge.toLocaleString("en-US")}보다 ${wantAbove ? "높아야" : "낮아야"} 합니다.`;
 }
 
+export type RestingPlanStage = {
+  /** The entry price this stage adds, or null for the position already held. */
+  price: number | null;
+  qty: number;
+  avg: number;
+  stopPnl: number | null;
+  takePnl: number | null;
+};
+
+export type RestingPlan = {
+  side: RestingSide;
+  stop: number | null;
+  take: number | null;
+  stages: RestingPlanStage[];
+};
+
+/** What the resting plan makes or loses as it fills, stage by stage: the held position (if
+ *  any), then each of this terminal's entries in the order the price reaches them (a long's
+ *  highest bid first). The stop and take profit are close-all, so each stage's amount is the
+ *  whole quantity at that point. Fees left out; a rough guide, like the ticket's own summary. */
+export function restingPlan(rows: readonly RestingRow[], positionSide: RestingSide | null,
+                            entry: number | null, positionQty: number | null): RestingPlan | null {
+  const side = positionSide ?? protectedSide(null, rows, "LONG");
+  const entries = rows
+    .filter(row => row.kind === "LIMIT" && row.ours && row.side === side
+      && row.price != null && row.qty != null && row.qty > 0)
+    .sort((a, b) => side === "LONG" ? b.price! - a.price! : a.price! - b.price!);
+  const trigger = (kind: "STOP_LOSS" | "TAKE_PROFIT") =>
+    rows.find(row => row.kind === kind && row.side === side && row.price != null)?.price ?? null;
+  const stop = trigger("STOP_LOSS");
+  const take = trigger("TAKE_PROFIT");
+  if (stop == null && take == null) return null;
+  const sign = side === "LONG" ? 1 : -1;
+  const pnl = (target: number | null, avg: number, qty: number) =>
+    target == null ? null : (target - avg) * qty * sign;
+  const stages: RestingPlanStage[] = [];
+  let qty = 0;
+  let cost = 0;
+  if (positionSide != null && entry != null && positionQty != null && positionQty > 0) {
+    qty = positionQty;
+    cost = entry * positionQty;
+    stages.push({ price: null, qty, avg: entry, stopPnl: pnl(stop, entry, qty), takePnl: pnl(take, entry, qty) });
+  }
+  for (const row of entries) {
+    qty += row.qty!;
+    cost += row.price! * row.qty!;
+    const avg = cost / qty;
+    stages.push({ price: row.price, qty, avg, stopPnl: pnl(stop, avg, qty), takePnl: pnl(take, avg, qty) });
+  }
+  return stages.length ? { side, stop, take, stages } : null;
+}
+
 /** Why a limit entry price cannot go in: through the book it would fill now. */
 export function limitProblem(side: RestingSide, price: number, bid: number | null,
                              ask: number | null): string | null {

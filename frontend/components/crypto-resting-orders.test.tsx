@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { RestingOrdersPanel } from "@/components/crypto-resting-orders";
 import {
   limitProblem, liveRestingRows, paperRestingRows, pendingTriggerProblem, protectedSide,
-  restingOverlays, triggerProblem,
+  restingOverlays, restingPlan, triggerProblem,
 } from "@/lib/crypto-resting";
 import type { RestingRow } from "@/lib/crypto-resting";
 
@@ -194,6 +194,38 @@ describe("LIVE stop loss / take profit before the entry fills", () => {
     expect(screen.getByTestId("resting-pending-error").textContent).toMatch(/Internal error/);
     fireEvent.click(screen.getAllByTestId("resting-cancel")[1]);
     expect(onCancel).toHaveBeenCalledWith(expect.objectContaining({ source: "PENDING", id: "STOP_LOSS" }));
+  });
+});
+
+describe("what the resting plan makes or loses as it fills", () => {
+  const rows: RestingRow[] = [
+    { id: "2", source: "ORDER", kind: "LIMIT", side: "LONG", price: 43000, qty: 0.039, ours: true },
+    { id: "1", source: "ORDER", kind: "LIMIT", side: "LONG", price: 44000, qty: 0.037, ours: true },
+    { id: "STOP_LOSS", source: "PENDING", kind: "STOP_LOSS", side: "LONG", price: 42000, qty: null,
+      ours: true, pending: true },
+  ];
+
+  it("adds the entries in the order the price reaches them, stop on the whole size", () => {
+    const plan = restingPlan(rows, null, null, null)!;
+    expect(plan.stages.map(stage => stage.price)).toEqual([44000, 43000]);
+    expect(plan.stages[0].stopPnl).toBeCloseTo(-74, 6);
+    expect(plan.stages[1].qty).toBeCloseTo(0.076, 9);
+    expect(plan.stages[1].stopPnl).toBeCloseTo(-113, 6);
+    expect(plan.stages[1].takePnl).toBeNull();
+  });
+
+  it("starts from the held position when there is one, and is absent with no trigger", () => {
+    const held = restingPlan([rows[0], { ...rows[2], pending: false, source: "ALGO" }], "LONG", 44000, 0.037)!;
+    expect(held.stages.map(stage => [stage.price, stage.stopPnl])).toEqual([[null, -74], [43000, -113.00000000000001]]
+      .map(([p, v]) => [p, expect.closeTo(v as number, 6)]));
+    expect(restingPlan(rows.slice(0, 2), null, null, null)).toBeNull();
+  });
+
+  it("is shown under the list, in won", () => {
+    panel({ mode: "LIVE", rows, krwPerUsdt: 1341 });
+    const stages = screen.getAllByTestId("resting-plan-stage").map(el => el.textContent);
+    expect(stages[0]).toMatch(/44,000 체결.*손절 -₩99,234/);
+    expect(stages[1]).toMatch(/43,000까지 체결.*평균 43,486.84.*손절 -₩151,533/);
   });
 });
 

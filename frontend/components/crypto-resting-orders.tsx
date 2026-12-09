@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { KIND_LABEL, limitProblem, pendingTriggerProblem, protectedSide, triggerProblem } from "@/lib/crypto-resting";
+import { KIND_LABEL, limitProblem, pendingTriggerProblem, protectedSide, restingPlan, triggerProblem } from "@/lib/crypto-resting";
 import type { RestingRow, RestingSide } from "@/lib/crypto-resting";
 import type { RestingKind } from "@/lib/crypto-paper";
 
@@ -146,6 +146,8 @@ export function RestingOrdersPanel({ mode, rows, positionSide, mark, bid, ask, b
   // leverage and the amounts leave fees out; the server's own check is what decides.
   const usd = (value: number) => `${fmt(value, 2)} USDT`;
   const krw = (value: number) => krwPerUsdt ? `₩${Math.round(value * krwPerUsdt).toLocaleString("en-US")}` : null;
+  const plan = restingPlan(rows, positionSide, entry, positionQty);
+  const signed = (value: number) => (value >= 0 ? "+" : "-") + (krw(Math.abs(value)) ?? usd(Math.abs(value)));
   const entryNotional = limitReady ? Number(price) * Number(qty) : null;
   const entryMargin = entryNotional != null && leverage ? entryNotional / leverage : null;
   const pnlQty = Number(qty) > 0 ? Number(qty) : positionQty;
@@ -429,6 +431,34 @@ export function RestingOrdersPanel({ mode, rows, positionSide, mark, bid, ask, b
               </li>
             ))}
           </ul>
+        )}
+        {plan && (
+          <div className="mt-2 rounded-lg border border-line px-3 py-2" data-testid="resting-plan">
+            <p className="text-[11px] text-muted">체결되면 · 전량 기준</p>
+            {plan.stages.map((stage, index) => (
+              <div key={index} className="mt-1 flex items-baseline justify-between gap-2 text-xs"
+                data-testid="resting-plan-stage">
+                <span className="min-w-0 text-muted">
+                  {stage.price == null ? "지금 보유" : index === 0 ? `${fmt(stage.price)} 체결`
+                    : `${fmt(stage.price)}까지 체결`}
+                  <span className="ml-1 tabular-nums">· {fmt(stage.qty, 3)} · 평균 {fmt(stage.avg)}</span>
+                </span>
+                <span className="shrink-0 whitespace-nowrap text-right tabular-nums">
+                  {stage.stopPnl != null && (
+                    <span className={`font-bold ${stage.stopPnl >= 0 ? "text-success" : "text-danger"}`}
+                      data-testid="resting-plan-stop">손절 {signed(stage.stopPnl)}</span>
+                  )}
+                  {stage.takePnl != null && (
+                    <span className={`ml-2 font-bold ${stage.takePnl >= 0 ? "text-success" : "text-danger"}`}
+                      data-testid="resting-plan-take">익절 {signed(stage.takePnl)}</span>
+                  )}
+                </span>
+              </div>
+            ))}
+            <p className="mt-1 text-right text-[10px] text-muted">
+              {plan.stop != null ? `손절 ${fmt(plan.stop)}` : ""}{plan.stop != null && plan.take != null ? " · " : ""}
+              {plan.take != null ? `익절 ${fmt(plan.take)}` : ""} · 수수료 제외 · 대략</p>
+          </div>
         )}
         <p className="mt-2 text-[10px] leading-relaxed text-muted">
           포지션이 전부 청산되면 이 화면에서 건 예약 진입과 익절·손절은 자동으로 취소됩니다.
