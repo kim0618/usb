@@ -528,6 +528,13 @@ export const liveApi = {
               response: Record<string, unknown> }>(
       "/api/crypto/binance/leverage",
       { method: "POST", body: JSON.stringify({ leverage: String(leverage), symbol }) }),
+  /** ISOLATED or CROSSED for one symbol. Refused while that symbol has a position or any open
+   *  order; the response carries the margin type Binance reports afterwards. */
+  setMarginType: (symbol: string, marginType: "ISOLATED" | "CROSSED") =>
+    request<{ symbol?: string; requested: string; margin_type: string | null;
+              response: Record<string, unknown> }>(
+      "/api/crypto/binance/margin-type",
+      { method: "POST", body: JSON.stringify({ margin_type: marginType, symbol }) }),
 };
 
 /** Whether an order may leave this screen right now, and if not, why not.
@@ -627,6 +634,15 @@ export const LIVE_BLOCKER_LABELS: Record<string, string> = {
   ACCOUNT_LEVERAGE_LIMIT: "계정 레버리지 제한",
   LEVERAGE_TIMEOUT: "Binance 응답 지연",
   BINANCE_LEVERAGE_REJECTED: "Binance 변경 거부",
+  INVALID_MARGIN_TYPE: "잘못된 마진 모드",
+  UNSUPPORTED_MARGIN_TYPE: "잘못된 마진 모드",
+  MARGIN_TYPE_POSITION_OPEN: "포지션 보유 중 변경 불가",
+  MARGIN_TYPE_ORDERS_OPEN: "열린 주문 있음",
+  MARGIN_TYPE_CHECK_FAILED: "열린 주문 확인 실패",
+  MARGIN_TYPE_RESYNC_FAILED: "계좌 동기화 실패",
+  MARGIN_TYPE_CONFIRMATION_FAILED: "변경 확인 실패",
+  MARGIN_TYPE_TIMEOUT: "Binance 응답 지연",
+  BINANCE_MARGIN_TYPE_REJECTED: "Binance 변경 거부",
   LEVERAGE_RESYNC_FAILED: "변경 후 동기화 실패",
   LEVERAGE_CONFIRMATION_FAILED: "변경값 확인 실패",
   ACCOUNT_LEVERAGE_NOT_YET_AVAILABLE: "계정에서 아직 사용 불가",
@@ -675,9 +691,9 @@ export const LIVE_LEVERAGE_POLICY_NOTE =
   `운영 기본은 ${LIVE_DEFAULT_LEVERAGE}x입니다. 화면이 알아서 바꾸지 않으니 ` +
   `필요하면 ${LIVE_DEFAULT_LEVERAGE}x를 눌러 직접 변경하세요.`;
 
-/** V1 does not change the margin mode; `POST /fapi/v1/marginType` is on the endpoint deny list. */
+/** Shown before the server's own `margin_type_note` has arrived. */
 export const MARGIN_MODE_READONLY_NOTE =
-  "마진 모드는 Binance에서 설정한 값을 표시만 합니다. 변경은 Binance 앱/웹에서 하세요.";
+  "마진 모드는 포지션과 열린 주문이 없을 때만 바꿀 수 있습니다. 종목마다 따로 적용됩니다.";
 
 
 /** The price lines the LIVE chart draws, taken from Binance and from nowhere else.

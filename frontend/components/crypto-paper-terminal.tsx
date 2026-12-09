@@ -511,6 +511,29 @@ export function OrderTicket({ state, sizing, onAction, busy, error,
         <StatusBadge value={state.state.mode} label={`${MODE_LABELS[state.state.mode]} 모드`} />
       </div>
 
+      <span className="mb-1 block text-xs text-muted">마진 모드</span>
+      <div className="mb-2 grid grid-cols-2 gap-1 sm:mb-3" role="group" aria-label="마진 모드"
+        data-testid="paper-margin-type">
+        {(["ISOLATED", "CROSSED"] as const).map(value => {
+          const active = (state.margin_type ?? "ISOLATED") === value;
+          const resting = (state.resting_orders?.length ?? 0) > 0;
+          return (
+            <button key={value} type="button" aria-pressed={active}
+              disabled={!active && (busy || !flat || resting)}
+              data-testid={`paper-margin-${value.toLowerCase()}`}
+              className={`btn-compact h-9 px-0 sm:h-10 ${active ? "btn-compact-active" : ""}`}
+              onClick={() => { if (!active) onAction(() => cryptoApi.marginType(symbol, value)); }}>
+              {value === "ISOLATED" ? "격리" : "교차"}
+            </button>
+          );
+        })}
+      </div>
+      {flat && (state.resting_orders?.length ?? 0) > 0 && (
+        <p className="mb-2 text-[11px] text-muted" data-testid="paper-margin-locked">
+          예약 주문이 있어 마진 모드 변경 불가
+        </p>
+      )}
+
       <label className="mb-1 block text-xs text-muted" htmlFor="crypto-leverage">레버리지</label>
       <div className="mb-2 grid grid-cols-6 gap-1 sm:mb-3" id="crypto-leverage">
         {LEVERAGE_PRESETS.map(value => {
@@ -536,7 +559,7 @@ export function OrderTicket({ state, sizing, onAction, busy, error,
             ? num(state.leverage) : null}
           onSubmit={value => onAction(() => cryptoApi.leverage(symbol, String(value)))} />
       </div>
-      {!flat && <p className="mb-2 text-[11px] text-muted">보유 중 레버리지 변경 불가</p>}
+      {!flat && <p className="mb-2 text-[11px] text-muted">보유 중 레버리지·마진 모드 변경 불가</p>}
 
       {/* Quick sizes come from the engine (GET /api/crypto/sizing), which prices each preset by
           submitting it to a throwaway copy of the account. Nothing here multiplies a balance by a

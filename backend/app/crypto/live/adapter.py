@@ -51,6 +51,8 @@ SLOW_TTL_MS = 30_000
 
 LEVERAGE_RESYNC_FAILED = "LEVERAGE_RESYNC_FAILED"
 LEVERAGE_CONFIRMATION_FAILED = "LEVERAGE_CONFIRMATION_FAILED"
+MARGIN_TYPE_RESYNC_FAILED = "MARGIN_TYPE_RESYNC_FAILED"
+MARGIN_TYPE_CONFIRMATION_FAILED = "MARGIN_TYPE_CONFIRMATION_FAILED"
 
 
 @runtime_checkable
@@ -68,6 +70,7 @@ class ManualTradingAdapter(Protocol):
     def place_order(self, side: str, intent: str, qty: str | None,
                     notional_usdt: str | None) -> dict[str, Any]: ...
     def set_leverage(self, leverage: str) -> dict[str, Any]: ...
+    def set_margin_type(self, margin_type: str) -> dict[str, Any]: ...
 
 
 class PaperAdapterOrdersRouteElsewhere(RuntimeError):
@@ -121,6 +124,10 @@ class PaperAdapter:
     def set_leverage(self, leverage: str) -> dict[str, Any]:
         raise PaperAdapterOrdersRouteElsewhere(
             "paper leverage keeps /api/crypto/leverage; this adapter does not duplicate that path")
+
+    def set_margin_type(self, margin_type: str) -> dict[str, Any]:
+        raise PaperAdapterOrdersRouteElsewhere(
+            "the paper account is isolated by design; it has no margin mode to change")
 
 
 class BinanceLiveAdapter:
@@ -463,6 +470,28 @@ class BinanceLiveAdapter:
                 LEVERAGE_CONFIRMATION_FAILED,
                 "Binance 응답과 실제 계좌 레버리지가 일치하지 않습니다. 계좌를 새로고침하세요.")
         return {"requested": str(requested), "response": result, "leverage": actual}
+
+    def set_margin_type(self, margin_type: str) -> dict[str, Any]:
+        """Same shape as `set_leverage`: change, re-read, and return what Binance now reports."""
+        before = self.resync()
+        if not before.ready:
+            raise OrderRefused(
+                MARGIN_TYPE_RESYNC_FAILED,
+                "현재 Binance 계좌 상태를 확인하지 못했습니다. 동기화 후 다시 시도하세요.")
+        result = self.router.set_margin_type(margin_type)
+        requested = str(margin_type).strip().upper()
+        requested = "CROSSED" if requested == "CROSS" else requested
+        after = self.resync()
+        if not after.ready or after.symbol_config is None:
+            raise OrderRefused(
+                MARGIN_TYPE_RESYNC_FAILED,
+                "Binance 변경 후 계좌 동기화에 실패했습니다. 현재 마진 모드를 다시 확인하세요.")
+        actual = str(after.symbol_config.margin_type).upper()
+        if actual not in (requested, "CROSS" if requested == "CROSSED" else requested):
+            raise OrderRefused(
+                MARGIN_TYPE_CONFIRMATION_FAILED,
+                "Binance 응답과 실제 계좌 마진 모드가 일치하지 않습니다. 계좌를 새로고침하세요.")
+        return {"requested": requested, "response": result, "margin_type": after.symbol_config.margin_type}
 
     # ------------------------------------------------------------------ view
 

@@ -60,6 +60,8 @@ export type CryptoState = {
   paper_max_leverage?: string;
   /** Limit entries, take profit and stop loss waiting on a price. Absent on an older server. */
   resting_orders?: PaperRestingOrder[];
+  /** ISOLATED or CROSSED, the same switch the LIVE screen has. Absent on an older server. */
+  margin_type?: string;
   run_id: string; engine_version: string; leverage: string; server_time_ms: number;
   started_at_ms: number | null; ledger_event_count: number; input_record_count: number;
   liquidation_count: number; funding_grid_mismatches: number; starting_capital_krw: string;
@@ -323,6 +325,10 @@ export const cryptoApi = {
   leverage: (symbol: string, leverage: string) =>
     request<{ state: CryptoState }>("/api/crypto/leverage",
       { method: "POST", body: JSON.stringify({ leverage, symbol }) }),
+  /** Same values and the same two refusals (position open, order resting) as LIVE. */
+  marginType: (symbol: string, marginType: "ISOLATED" | "CROSSED") =>
+    request<{ state: CryptoState; margin_type: string }>("/api/crypto/margin-type",
+      { method: "POST", body: JSON.stringify({ margin_type: marginType, symbol }) }),
   mode: (symbol: string, action: string, confirmed = false) =>
     request<{ state: CryptoState }>("/api/crypto/mode",
       { method: "POST", body: JSON.stringify({ action, confirmed, symbol }) }),

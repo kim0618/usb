@@ -54,6 +54,19 @@ QTY_REQUIRED = "QTY_REQUIRED"
 LEVERAGE_POSITION_OPEN = "LEVERAGE_POSITION_OPEN"
 UNSUPPORTED_LEVERAGE = "UNSUPPORTED_LEVERAGE"
 LEVERAGE_CONSTRAINT_UNAVAILABLE = "LEVERAGE_CONSTRAINT_UNAVAILABLE"
+MARGIN_TYPES = ("ISOLATED", "CROSSED")
+UNSUPPORTED_MARGIN_TYPE = "UNSUPPORTED_MARGIN_TYPE"
+MARGIN_TYPE_POSITION_OPEN = "MARGIN_TYPE_POSITION_OPEN"
+MARGIN_TYPE_ORDERS_OPEN = "MARGIN_TYPE_ORDERS_OPEN"
+MARGIN_TYPE_CHECK_FAILED = "MARGIN_TYPE_CHECK_FAILED"
+#: Binance: -4046 "No need to change margin type", -4047 open orders, -4048 position exists.
+_MARGIN_NO_CHANGE = -4046
+_MARGIN_EXCHANGE_REFUSALS = {
+    -4047: (MARGIN_TYPE_ORDERS_OPEN,
+            "열린 주문이 있어 마진 모드를 바꿀 수 없습니다. 주문을 모두 취소한 뒤 다시 시도하세요."),
+    -4048: (MARGIN_TYPE_POSITION_OPEN,
+            "포지션 보유 중에는 마진 모드를 바꿀 수 없습니다. 청산 후 다시 시도하세요."),
+}
 #: The self-imposed ceiling from `BINANCE_LIVE_MAX_QTY`, distinct from Binance's own
 #: `QTY_ABOVE_MARKET_MAXIMUM` so a report can tell "we refused this" from "the exchange would".
 QTY_ABOVE_LOCAL_MAXIMUM = "QTY_ABOVE_LOCAL_MAXIMUM"
@@ -515,9 +528,80 @@ class LiveOrderRouter:
                                requested=leverage, response=response)
         return response
 
+    # ------------------------------------------------------------------ margin type
+
+    def set_margin_type(self, margin_type: str) -> dict[str, Any]:
+        """ISOLATED or CROSSED for this symbol only. Gated like an order and refused here, before
+        Binance is asked, while a position or any regular or algo order is open, because Binance
+        refuses those cases anyway and a local refusal names the reason in the operator's words.
+        The caller re-reads `symbolConfig` and shows what Binance reports."""
+        requested = str(margin_type or "").strip().upper()
+        if requested == "CROSS":
+            requested = "CROSSED"
+        symbol = self.config.symbol
+        if self.mirror is not None:
+            self.mirror.append(LiveEvent.MARGIN_TYPE_INTENT, symbol=symbol,
+                               margin_type=requested, gates=self.gate_view())
+        if requested not in MARGIN_TYPES:
+            message = "마진 모드는 격리(ISOLATED) 또는 교차(CROSSED)만 선택할 수 있습니다."
+            self._record(LiveEvent.MARGIN_TYPE_REFUSED, stage="INPUT", symbol=symbol,
+                         code=UNSUPPORTED_MARGIN_TYPE, requested=requested, message=message)
+            raise OrderRefused(UNSUPPORTED_MARGIN_TYPE, message)
+        if not self.armed:
+            message = f"마진 모드 변경도 실계좌 쓰기입니다. {self._locked_message()}"
+            self._record(LiveEvent.MARGIN_TYPE_REFUSED, stage="GATE", symbol=symbol,
+                         code=LIVE_TRADING_DISABLED, message=message)
+            raise OrderRefused(LIVE_TRADING_DISABLED, message)
+        position = self.reader.position()
+        if not position.is_flat:
+            code, message = _MARGIN_EXCHANGE_REFUSALS[-4048]
+            self._record(LiveEvent.MARGIN_TYPE_REFUSED, stage="POSITION", symbol=symbol,
+                         code=code, message=message)
+            raise OrderRefused(code, message)
+        try:
+            orders = self.client.call("open_orders", {"symbol": symbol})
+            algos = self.client.call("open_algo_orders", {"symbol": symbol})
+            if not isinstance(orders, list) or not isinstance(algos, list):
+                raise TypeError("open order lists changed shape")
+        except (BinanceError, TypeError) as exc:
+            message = "열린 주문을 확인하지 못해 마진 모드를 바꾸지 않았습니다. 잠시 후 다시 시도하세요."
+            self._record(LiveEvent.MARGIN_TYPE_REFUSED, stage="ORDERS_CHECK", symbol=symbol,
+                         code=MARGIN_TYPE_CHECK_FAILED,
+                         exchange_code=exc.code if isinstance(exc, BinanceError) else None,
+                         message=exc.message if isinstance(exc, BinanceError) else type(exc).__name__)
+            raise OrderRefused(MARGIN_TYPE_CHECK_FAILED, message) from None
+        open_count = sum(1 for row in [*orders, *algos] if isinstance(row, dict)
+                         and row.get("symbol") in (None, symbol))
+        if open_count:
+            code, message = _MARGIN_EXCHANGE_REFUSALS[-4047]
+            self._record(LiveEvent.MARGIN_TYPE_REFUSED, stage="ORDERS", symbol=symbol,
+                         code=code, open_orders=open_count, message=message)
+            raise OrderRefused(code, message)
+        try:
+            response = self.client.call("set_margin_type", {
+                "symbol": symbol, "marginType": requested,
+                "recvWindow": self.config.recv_window_ms})
+        except BinanceError as exc:
+            if exc.code == _MARGIN_NO_CHANGE:
+                response = {"code": exc.code, "msg": exc.message, "unchanged": True}
+            else:
+                self._record(LiveEvent.MARGIN_TYPE_REFUSED, stage="EXCHANGE", symbol=symbol,
+                             code=exc.code, status=exc.status, message=exc.message,
+                             requested=requested)
+                mapped = _MARGIN_EXCHANGE_REFUSALS.get(exc.code)
+                if mapped is not None:
+                    raise OrderRefused(*mapped) from None
+                raise
+        if self.mirror is not None:
+            self.mirror.append(LiveEvent.MARGIN_TYPE_RESULT, symbol=symbol,
+                               requested=requested, response=response)
+        return response
+
 
 __all__ = ["LiveOrderRouter", "OrderPlan", "OrderRefused", "OPEN", "CLOSE", "BUY", "SELL",
            "LIVE_TRADING_DISABLED", "REVERSE_NOT_ALLOWED", "NO_POSITION_TO_CLOSE",
            "ACCOUNT_NOT_READY", "QTY_ABOVE_LOCAL_MAXIMUM", "LEVERAGE_POSITION_OPEN",
            "UNSUPPORTED_LEVERAGE", "LEVERAGE_CONSTRAINT_UNAVAILABLE",
-           "ACCOUNT_LEVERAGE_NOT_YET_AVAILABLE", "SYMBOL_MISMATCH", "client_order_id"]
+           "ACCOUNT_LEVERAGE_NOT_YET_AVAILABLE", "SYMBOL_MISMATCH", "client_order_id",
+           "MARGIN_TYPES", "UNSUPPORTED_MARGIN_TYPE", "MARGIN_TYPE_POSITION_OPEN",
+           "MARGIN_TYPE_ORDERS_OPEN", "MARGIN_TYPE_CHECK_FAILED"]

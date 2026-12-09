@@ -55,10 +55,10 @@ from .persistence import (INPUT_FILE, LEDGER_FILE, RecoveryRefused, RecoveryResu
 
 #: Ledger events that neither read nor change the shared wallet.
 WALLET_INERT_EVENTS = frozenset({EventType.RUN_START, EventType.MODE_CHANGE,
-                                 EventType.LEVERAGE_CHANGE})
+                                 EventType.LEVERAGE_CHANGE, EventType.MARGIN_MODE_CHANGE})
 #: Commands that cannot reach the wallet. Used only for a tape record the ledger has not caught
 #: up with (a crash between the tape append and the ledger append).
-WALLET_INERT_COMMANDS = frozenset({"START", "SET_LEVERAGE", "SET_MODE"})
+WALLET_INERT_COMMANDS = frozenset({"START", "SET_LEVERAGE", "SET_MARGIN_MODE", "SET_MODE"})
 #: Members' quote clocks are different exchanges' clocks. A wallet event this close to the cut
 #: is treated as if it were on the wrong side of it.
 CUT_MARGIN_MS = 5_000

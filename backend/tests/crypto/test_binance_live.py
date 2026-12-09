@@ -138,8 +138,9 @@ def test_the_registry_holds_the_paths_that_were_probed_against_the_live_api() ->
     ("POST", "/sapi/v1/futures/transfer"),
     ("POST", "/api/v3/order"),
     ("POST", "/sapi/v1/margin/order"),
-    ("POST", "/fapi/v1/marginType"),
     ("POST", "/fapi/v1/positionSide/dual"),
+    ("POST", "/fapi/v1/positionMargin"),
+    ("POST", "/fapi/v1/multiAssetsMargin"),
     ("GET", "/sapi/v1/sub-account/list"),
 ])
 def test_every_forbidden_family_is_refused_by_the_guard(method: str, path: str) -> None:

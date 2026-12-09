@@ -72,12 +72,11 @@ SIDES = ("LONG", "SHORT")
 #: -4300, so the table alone is not capability and this ladder alone is not either.
 LEVERAGE_LADDER = (1, 2, 3, 5, 10, 20, 50, 100)
 
-#: V1 reads the margin mode and does not offer to change it. `POST /fapi/v1/marginType` is on the
-#: endpoint deny list, and taking it off would mean a write whose failure modes (an open
-#: position, a resting order) all have to be handled on a screen whose job this week is manual
-#: orders. Cross/Isolated is changed in the Binance app; this screen states which one is active.
-MARGIN_TYPE_NOTE = ("마진 모드는 이 화면에서 바꾸지 않고 Binance에서 설정한 값을 그대로 표시합니다. "
-                    "변경은 Binance 앱/웹에서 하세요.")
+#: The margin mode is changed from this screen since 2026-12-09 (`POST /api/crypto/binance/
+#: margin-type`). Binance refuses the change while the symbol has a position or any open order,
+#: and the router refuses it first with the same reason.
+MARGIN_TYPE_NOTE = ("마진 모드는 포지션과 열린 주문이 없을 때만 바꿀 수 있습니다. "
+                    "종목마다 따로 적용됩니다.")
 
 
 class LiveOrderRequest(BaseModel):
@@ -94,6 +93,11 @@ class LiveOrderRequest(BaseModel):
 
 class LiveLeverageRequest(BaseModel):
     leverage: str
+    symbol: str | None = None
+
+
+class LiveMarginTypeRequest(BaseModel):
+    margin_type: str
     symbol: str | None = None
 
 
@@ -1081,6 +1085,32 @@ async def binance_leverage(request: LiveLeverageRequest) -> Any:
         suffix = f" (오류 코드 {exc.code})" if exc.code is not None else ""
         return error(502, "BINANCE_LEVERAGE_REJECTED",
                      f"Binance에서 레버리지 변경을 거부했습니다{suffix}.")
+
+
+@app.post("/api/crypto/binance/margin-type")
+async def binance_margin_type(request: LiveMarginTypeRequest) -> Any:
+    """Switch one symbol between ISOLATED and CROSSED. Scoped to the symbol like leverage, and
+    refused while that symbol holds a position or any open order."""
+    entry, failure = _entry(request.symbol)
+    if failure is not None:
+        return failure
+    assert entry is not None
+    value = str(request.margin_type or "").strip().upper()
+    if value not in {"ISOLATED", "CROSSED", "CROSS"}:
+        return error(400, "INVALID_MARGIN_TYPE", "마진 모드는 ISOLATED 또는 CROSSED여야 합니다.")
+    try:
+        return jsonable({"symbol": entry.symbol, **entry.adapter.set_margin_type(value)})
+    except OrderRefused as exc:
+        return error(409, exc.code, exc.message)
+    except TradingDisabled as exc:
+        return error(409, "LIVE_TRADING_DISABLED", str(exc))
+    except BinanceError as exc:
+        if exc.status == 0:
+            return error(504, "MARGIN_TYPE_TIMEOUT",
+                         "Binance 응답 시간이 초과되었습니다. 계좌를 새로고침해 현재 마진 모드를 확인하세요.")
+        suffix = f" (오류 코드 {exc.code})" if exc.code is not None else ""
+        return error(502, "BINANCE_MARGIN_TYPE_REJECTED",
+                     f"Binance에서 마진 모드 변경을 거부했습니다{suffix}.")
 
 
 @app.get("/api/crypto/binance/position")

@@ -50,6 +50,9 @@ class LiveEvent:
     LEVERAGE_INTENT = "LIVE_LEVERAGE_INTENT"
     LEVERAGE_REFUSED = "LIVE_LEVERAGE_REFUSED"
     LEVERAGE_RESULT = "LIVE_LEVERAGE_RESULT"
+    MARGIN_TYPE_INTENT = "LIVE_MARGIN_TYPE_INTENT"
+    MARGIN_TYPE_REFUSED = "LIVE_MARGIN_TYPE_REFUSED"
+    MARGIN_TYPE_RESULT = "LIVE_MARGIN_TYPE_RESULT"
     #: The manual arm session opening and closing. Recorded because "was this deployment armed
     #: at 14:32" is a question an audit has to be able to answer from the file alone, and the
     #: session itself is in memory and dies with the process.

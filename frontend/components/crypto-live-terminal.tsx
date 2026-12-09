@@ -654,10 +654,16 @@ export function LiveAccountCards({ account }: { account: LiveAccount }) {
  *  Nothing here is optimistic. A button press sends the change to Binance and then re-reads
  *  `symbolConfig`; the value displayed is always the one that came back.
  */
-export function LiveLeveragePanel({ account, options: given, onSelect, busy, error, compact = false }: {
+export function LiveLeveragePanel({ account, options: given, onSelect, onMarginType, openOrders = 0,
+                                   busy, error, compact = false }: {
   account: LiveAccount;
   options: LiveLeverageOptions | null;
   onSelect: (leverage: number) => void;
+  /** Absent where the screen offers no margin switch; the current mode is then not shown here. */
+  onMarginType?: (marginType: "ISOLATED" | "CROSSED") => void;
+  /** Open regular and algo orders on this symbol. Binance refuses a margin change while any
+   *  exist, so the buttons say so before the press rather than after. */
+  openOrders?: number;
   busy?: boolean;
   error?: string | null;
   /** Hides the two standing explanations. They are true and they are kept - the screen renders
@@ -705,6 +711,31 @@ export function LiveLeveragePanel({ account, options: given, onSelect, busy, err
         <span className="text-xs font-bold tracking-wide text-foreground">레버리지 · 마진</span>
       </div>
 
+      {onMarginType && (
+        <div className="mt-3 flex flex-wrap items-center gap-1.5" data-testid="live-margin-type">
+          {(["ISOLATED", "CROSSED"] as const).map(value => {
+            const active = String(config?.margin_type ?? "").toUpperCase().startsWith(value.slice(0, 5));
+            const blocked = busy || hasPosition || openOrders > 0;
+            return (
+              <button key={value} type="button" data-testid={`live-margin-${value.toLowerCase()}`}
+                aria-pressed={active} disabled={!active && blocked}
+                onClick={() => { if (!active) onMarginType(value); }}
+                className={`rounded-md border px-2.5 py-1.5 text-xs font-bold transition-colors
+                  ${active ? "border-danger bg-danger-soft text-danger"
+                           : "border-line text-muted hover:text-foreground"}
+                  ${blocked && !active ? "cursor-not-allowed opacity-40" : ""}`}>
+                {value === "ISOLATED" ? "격리" : "교차"}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {onMarginType && !hasPosition && openOrders > 0 && (
+        <p className="mt-2 text-[11px] text-warning" data-testid="live-margin-locked">
+          열린 주문이 있어 마진 모드를 바꿀 수 없습니다. 주문을 취소한 뒤 변경하세요.
+        </p>
+      )}
+
       {/* Eight steps, and the selected one is marked by its own styling and `aria-pressed`
           alone. The row used to carry a "기본" tag on 10x and a sentence under it naming the
           same number; both said the screen would not change anything by itself, which the
@@ -745,7 +776,7 @@ export function LiveLeveragePanel({ account, options: given, onSelect, busy, err
 
       {hasPosition && (
         <p className="mt-2 text-[11px] text-warning" data-testid="live-leverage-locked">
-          포지션 보유 중에는 레버리지를 바꾸지 않습니다. 청산 후 변경하세요.
+          포지션 보유 중에는 레버리지{onMarginType ? "·마진 모드를" : "를"} 바꾸지 않습니다. 청산 후 변경하세요.
         </p>
       )}
 
@@ -1442,6 +1473,25 @@ export function useBinanceLive(enabled: boolean, symbol: string = DEFAULT_SYMBOL
     }
   }, [refresh, refreshLeverage, refreshSizing]);
 
+  /** Same discipline as leverage: send, then show what Binance reports. */
+  const changeMarginType = useCallback(async (value: "ISOLATED" | "CROSSED") => {
+    setBusy(true);
+    setLeverageError(null);
+    try {
+      await liveApi.setMarginType(current.current, value);
+      previewQty.current = "";
+      setPreview(null);
+      await refresh();
+      await refreshLeverage();
+      await refreshSizing();
+    } catch (exc) {
+      setLeverageError(exc instanceof CryptoApiError
+        ? `${liveBlockerLabel(exc.code)} · ${exc.message}` : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }, [refresh, refreshLeverage, refreshSizing]);
+
   const saveExitGuard = useCallback(async (takeProfit: string, stopLoss: string) => {
     setBusy(true); setExitGuardError(null);
     try { setExitGuard(await liveApi.setExitGuard(current.current, takeProfit, stopLoss)); }
@@ -1459,7 +1509,7 @@ export function useBinanceLive(enabled: boolean, symbol: string = DEFAULT_SYMBOL
   return { symbol, status, account, preview, arm, leverage, sizing, positionCard, exitGuard, performance,
            executions,
            error, actionError, armError, leverageError, exitGuardError, busy, refresh, order,
-           requestPreview, armLive, disarmLive, changeLeverage, refreshSizing, refreshPositionCard,
+           requestPreview, armLive, disarmLive, changeLeverage, changeMarginType, refreshSizing, refreshPositionCard,
            saveExitGuard, disableExitGuard,
            available: Boolean(status?.available),
            /** What the server permits, never the client's own list. */

@@ -13,8 +13,12 @@ Deliberately absent, and denied:
   and the code must not be able to use it even if the key someday does;
 * Spot (`/api/v3/*`) and Margin order paths;
 * internal transfer paths;
-* `POST /fapi/v1/marginType` and `POST /fapi/v1/positionSide/dual` - V1 reads the account's
-  margin mode and position mode and never changes them (the read paths are allowed).
+* `POST /fapi/v1/positionSide/dual` - the terminal reads the position mode and never changes it
+  (the read path is allowed).
+
+`POST /fapi/v1/marginType` was on that list until 2026-12-09 and is now a registered TRADE write:
+the operator switches a symbol between ISOLATED and CROSSED from the terminal. It goes through the
+same arm gate as an order, and the router refuses it while a position or any order is open.
 """
 from __future__ import annotations
 
@@ -138,6 +142,8 @@ ENDPOINTS: dict[str, Endpoint] = {endpoint.name: endpoint for endpoint in (
               "1 order rate limit, 0 IP", "trade/rest-api/New-Order"),
     _endpoint("set_leverage", "POST", "/fapi/v1/leverage", TRADE, "1",
               "trade/rest-api/Change-Initial-Leverage"),
+    _endpoint("set_margin_type", "POST", "/fapi/v1/marginType", TRADE, "1",
+              "trade/rest-api/Change-Margin-Type"),
     # ---------------------------------------------------------------- resting orders
     # A resting limit entry goes through `new_order` above (type=LIMIT, timeInForce=GTX) and is
     # cancelled here. Take profit and stop loss cannot: since 2025-12-09 `/fapi/v1/order` refuses
@@ -160,7 +166,6 @@ ENDPOINTS: dict[str, Endpoint] = {endpoint.name: endpoint for endpoint in (
 
 #: Method/path pairs that must never be reachable from this process.
 DENIED: frozenset[tuple[str, str]] = frozenset({
-    ("POST", "/fapi/v1/marginType"),
     ("POST", "/fapi/v1/positionSide/dual"),
     ("POST", "/fapi/v1/multiAssetsMargin"),
     ("POST", "/fapi/v1/positionMargin"),

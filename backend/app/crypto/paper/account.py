@@ -1,8 +1,10 @@
 """Signed position and the single account authority.
 
-Margin mode is ISOLATED: only the margin assigned to the position backs it, so a position can
-liquidate while the wallet still holds free balance. Cross margin is out of D3 scope and the
-difference is recorded in the run config rather than left to the reader to guess.
+Margin mode is ISOLATED by default: only the margin assigned to the position backs it, so a
+position can liquidate while the wallet still holds free balance. Since 2026-12-09 the operator
+can switch a flat symbol to CROSSED, the way the LIVE screen switches Binance: the free balance
+then backs the position too and the liquidation price moves away accordingly. A replay that never
+switched stays ISOLATED and rebuilds the same bytes as before.
 """
 from __future__ import annotations
 
@@ -14,6 +16,9 @@ from .instrument import RiskTierTable
 
 SIDE_LONG = "LONG"
 SIDE_SHORT = "SHORT"
+ISOLATED = "ISOLATED"
+CROSSED = "CROSSED"
+MARGIN_MODES = (ISOLATED, CROSSED)
 
 
 class SharedCash:
@@ -249,6 +254,8 @@ class Account:
     #: The shared wallet this account draws from, or None when it owns its cash alone.
     #: `None` is the single-symbol run and every line below then behaves exactly as before.
     cash: "SharedCash | None" = None
+    #: ISOLATED or CROSSED. Changes only while flat (`PaperEngine.set_margin_mode`).
+    margin_mode: str = ISOLATED
 
     def __post_init__(self) -> None:
         if self.position is None:
@@ -303,6 +310,17 @@ class Account:
             return self.cash.available_balance
         return self.wallet_balance - self.used_margin
 
+    @property
+    def collateral(self) -> Decimal:
+        """What backs this position against liquidation.
+
+        ISOLATED: its own posted margin, nothing else. CROSSED: that plus the wallet's free
+        balance, which is what Binance's cross mode lends a single position. Other symbols'
+        unrealised PnL is not counted, so the paper figure is the cautious side of Binance's."""
+        if self.margin_mode == CROSSED:
+            return self.used_margin + max(self.available_balance, Decimal(0))
+        return self.used_margin
+
     def unrealized_pnl(self, mark_price: Decimal) -> Decimal:
         return self.position.unrealized_pnl(mark_price)
 
@@ -321,13 +339,13 @@ class Account:
         requirement = self.maintenance_margin(tiers, mark_price)
         if requirement <= 0:
             return None
-        return (self.used_margin + self.unrealized_pnl(mark_price)) / requirement
+        return (self.collateral + self.unrealized_pnl(mark_price)) / requirement
 
     def is_liquidatable(self, tiers: RiskTierTable, mark_price: Decimal) -> bool:
         """Contract Q2: mark based, never last price."""
         if self.position.is_flat:
             return False
-        return self.used_margin + self.unrealized_pnl(mark_price) <= self.maintenance_margin(tiers, mark_price)
+        return self.collateral + self.unrealized_pnl(mark_price) <= self.maintenance_margin(tiers, mark_price)
 
     def liquidation_price(self, tiers: RiskTierTable, mark_price: Decimal) -> Decimal | None:
         """Mark price at which position equity equals the maintenance requirement.
@@ -347,7 +365,8 @@ class Account:
         denominator = position.signed_qty * (Decimal(1) - Decimal(position.sign) * tier.maintenance_margin_rate)
         if denominator == 0:
             return None
-        price = (position.avg_entry * position.signed_qty - position.initial_margin - tier.mm_deduction) / denominator
+        backing = self.collateral if self.margin_mode == CROSSED else position.initial_margin
+        price = (position.avg_entry * position.signed_qty - backing - tier.mm_deduction) / denominator
         return price if price > 0 else Decimal(0)
 
     def assert_invariants(self, mark_price: Decimal, *, tolerance: Decimal = Decimal("0.000001")) -> None:
@@ -397,6 +416,7 @@ class Account:
             "position_signed_qty": position.signed_qty,
             "avg_entry": position.avg_entry if not position.is_flat else None,
             "leverage": position.leverage if not position.is_flat else None,
+            "margin_type": self.margin_mode,
             "entry_notional": position.entry_notional,
             "mark_notional": position.notional_at(mark_price),
             "maintenance_margin": self.maintenance_margin(tiers, mark_price),

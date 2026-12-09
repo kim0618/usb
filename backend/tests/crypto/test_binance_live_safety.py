@@ -107,7 +107,7 @@ def test_no_registry_row_can_withdraw_transfer_or_trade_spot_or_margin() -> None
 
 def test_the_guard_refuses_a_denied_path_even_if_it_were_added_to_the_registry() -> None:
     endpoints.ENDPOINTS["sneaky"] = endpoints.Endpoint(
-        name="sneaky", method="POST", path="/fapi/v1/marginType", security=endpoints.TRADE,
+        name="sneaky", method="POST", path="/fapi/v1/positionMargin", security=endpoints.TRADE,
         weight="1", doc="https://developers.binance.com/x")
     try:
         with pytest.raises(endpoints.EndpointForbidden):

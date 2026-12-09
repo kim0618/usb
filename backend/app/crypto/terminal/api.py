@@ -739,6 +739,11 @@ class LeverageRequest(BaseModel):
     symbol: str | None = None
 
 
+class MarginTypeRequest(BaseModel):
+    margin_type: str
+    symbol: str | None = None
+
+
 class ModeRequest(BaseModel):
     action: str
     confirmed: bool = False
@@ -1126,6 +1131,35 @@ def create_app() -> FastAPI:
         ts = quote.ts_ms if quote is not None else int(time.time() * 1000)
         session.command({"command": "SET_LEVERAGE", "ts_ms": ts, "leverage": str(value)}, quote=quote)
         return jsonable({"symbol": session.config.instrument.symbol,
+                         "state": session.snapshot()})
+
+    @app.post("/api/crypto/margin-type")
+    async def margin_type(request: MarginTypeRequest) -> Any:
+        """The paper twin of `/api/crypto/binance/margin-type`: same values, same two refusals."""
+        session, failure = paper_session(request.symbol)
+        if failure is not None:
+            return failure
+        value = str(request.margin_type or "").strip().upper()
+        value = "CROSSED" if value == "CROSS" else value
+        if value not in ("ISOLATED", "CROSSED"):
+            return error(400, "INVALID_MARGIN_TYPE", "마진 모드는 ISOLATED 또는 CROSSED여야 합니다.")
+        engine = session.engine
+        if not engine.account.position.is_flat:
+            return error(409, "MARGIN_TYPE_POSITION_OPEN",
+                         "포지션 보유 중에는 마진 모드를 바꿀 수 없습니다. 청산 후 다시 시도하세요.")
+        if engine.resting.orders:
+            return error(409, "MARGIN_TYPE_ORDERS_OPEN",
+                         "열린 주문이 있어 마진 모드를 바꿀 수 없습니다. 주문을 모두 취소한 뒤 다시 시도하세요.")
+        if engine.account.margin_mode != value:
+            feed, feed_failure = paper_feed(request.symbol)
+            if feed_failure is not None:
+                return feed_failure
+            quote = feed.quote()
+            ts = quote.ts_ms if quote is not None else int(time.time() * 1000)
+            session.command({"command": "SET_MARGIN_MODE", "ts_ms": ts, "margin_mode": value},
+                            quote=quote)
+        return jsonable({"symbol": session.config.instrument.symbol,
+                         "margin_type": session.engine.account.margin_mode,
                          "state": session.snapshot()})
 
     @app.post("/api/crypto/mode")

@@ -64,7 +64,7 @@ describe("resting orders panel", () => {
     fireEvent.click(screen.getByTestId("resting-side-short"));
     fireEvent.change(screen.getByTestId("resting-limit-price"), { target: { value: "68000" } });
     fireEvent.change(screen.getByTestId("resting-limit-qty"), { target: { value: "0.002" } });
-    fireEvent.click(screen.getByTestId("resting-limit-submit"));
+    fireEvent.click(screen.getByTestId("resting-submit"));
     expect(onPlace).toHaveBeenCalledWith({ kind: "LIMIT", side: "SHORT", price: "68000", qty: "0.002" });
   });
 
@@ -73,19 +73,54 @@ describe("resting orders panel", () => {
     fireEvent.change(screen.getByTestId("resting-limit-price"), { target: { value: "65000" } });
     fireEvent.change(screen.getByTestId("resting-limit-qty"), { target: { value: "0.002" } });
     expect(screen.getByTestId("resting-limit-hint").textContent).toMatch(/낮아야/);
-    expect((screen.getByTestId("resting-limit-submit") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("resting-submit") as HTMLButtonElement).disabled).toBe(true);
     expect(onPlace).not.toHaveBeenCalled();
   });
 
-  it("take profit and stop loss wait for something to protect, then follow its side", () => {
+  it("take profit and stop loss alone wait for something to protect", () => {
+    const { onPlace } = panel();
+    fireEvent.change(screen.getByTestId("resting-sl-price"), { target: { value: "60000" } });
+    expect(screen.getByText(/있어야 걸 수 있습니다/)).toBeTruthy();
+    expect(screen.getByTestId("resting-submit")).toBeDisabled();
+    expect(onPlace).not.toHaveBeenCalled();
+  });
+
+  it("an entry with no take profit or stop loss is sent alone", () => {
+    const onSubmit = vi.fn();
+    panel({ onSubmit });
+    fireEvent.change(screen.getByTestId("resting-limit-price"), { target: { value: "62000" } });
+    fireEvent.change(screen.getByTestId("resting-limit-qty"), { target: { value: "0.002" } });
+    fireEvent.click(screen.getByTestId("resting-submit"));
+    expect(onSubmit).toHaveBeenCalledWith([{ kind: "LIMIT", side: "LONG", price: "62000", qty: "0.002" }]);
+  });
+
+  it("an entry with both triggers goes as one press, entry first", () => {
+    const onSubmit = vi.fn();
+    panel({ onSubmit, tick: 0.1 });
+    fireEvent.change(screen.getByTestId("resting-limit-price"), { target: { value: "62000" } });
+    fireEvent.change(screen.getByTestId("resting-limit-qty"), { target: { value: "0.002" } });
+    fireEvent.click(screen.getByTestId("resting-tp-10"));
+    fireEvent.click(screen.getByTestId("resting-sl-5"));
+    expect(screen.getByTestId("resting-submit").textContent).toBe("주문 · 지정가 + 익절 + 손절");
+    fireEvent.click(screen.getByTestId("resting-submit"));
+    expect(onSubmit).toHaveBeenCalledWith([
+      { kind: "LIMIT", side: "LONG", price: "62000", qty: "0.002" },
+      { kind: "TAKE_PROFIT", side: "LONG", price: "68200.0" },
+      { kind: "STOP_LOSS", side: "LONG", price: "58900.0" },
+    ]);
+  });
+
+  it("a price without a size is not sent and says what is missing", () => {
     panel();
-    expect((screen.getByTestId("resting-sl-price") as HTMLInputElement).disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("resting-limit-price"), { target: { value: "62000" } });
+    expect(screen.getByTestId("resting-limit-hint").textContent).toBe("수량을 정하세요.");
+    expect(screen.getByTestId("resting-submit")).toBeDisabled();
   });
 
   it("with resting short entries the stop goes on the short side", () => {
     const { onPlace } = panel({ rows: [entry("a", 68000), entry("b", 72000)] });
     fireEvent.change(screen.getByTestId("resting-sl-price"), { target: { value: "75000" } });
-    fireEvent.click(screen.getByTestId("resting-sl-submit"));
+    fireEvent.click(screen.getByTestId("resting-submit"));
     expect(onPlace).toHaveBeenCalledWith({ kind: "STOP_LOSS", side: "SHORT", price: "75000" });
     expect(screen.getAllByTestId("resting-row")).toHaveLength(2);
   });
@@ -105,5 +140,124 @@ describe("resting orders panel", () => {
       rows: [entry("a", 62000, "LONG")] });
     expect((screen.getByTestId("resting-cancel") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("활성화하세요")).toBeTruthy();
+  });
+});
+
+describe("quick fill buttons", () => {
+  const sizes = {
+    LONG: [{ label: "25%", qty: "0.004", feasible: true }, { label: "HALF", qty: "0.008", feasible: true },
+           { label: "75%", qty: "0.012", feasible: true }, { label: "MAX", qty: "0.016", feasible: false }],
+    SHORT: [{ label: "25%", qty: "0.003", feasible: true }],
+  };
+
+  it("fills a long's price below the market on the tick and its size from the server ladder", () => {
+    const { onPlace } = panel({ tick: 0.1, sizes });
+    fireEvent.click(screen.getByTestId("resting-price-3"));
+    expect(screen.getByTestId("resting-limit-price")).toHaveValue("62080.0");
+    fireEvent.click(screen.getByTestId("resting-price-0"));
+    expect(screen.getByTestId("resting-limit-price")).toHaveValue("63999.9");
+    fireEvent.click(screen.getByTestId("resting-qty-50"));
+    expect(screen.getByTestId("resting-limit-qty")).toHaveValue("0.008");
+    expect(screen.getByTestId("resting-qty-MAX")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("resting-price-10"));
+    const submit = screen.getByTestId("resting-submit");
+    expect(submit.textContent).toBe("주문");
+    expect(submit.className).toContain("bg-danger");
+    fireEvent.click(submit);
+    expect(onPlace).toHaveBeenCalledWith({ kind: "LIMIT", side: "LONG", price: "57600.0", qty: "0.008" });
+  });
+
+  it("a typed percentage fills the price the same way, in the order's direction", () => {
+    panel({ tick: 0.1, sizes });
+    fireEvent.change(screen.getByTestId("resting-price-pct"), { target: { value: "4" } });
+    expect(screen.getByTestId("resting-limit-price")).toHaveValue("61440.0");
+    fireEvent.click(screen.getByTestId("resting-side-short"));
+    fireEvent.change(screen.getByTestId("resting-price-pct"), { target: { value: "2.5" } });
+    expect(screen.getByTestId("resting-limit-price")).toHaveValue("65600.0");
+  });
+
+  it("a short's offsets go above the market", () => {
+    panel({ tick: 0.1, sizes });
+    fireEvent.click(screen.getByTestId("resting-side-short"));
+    expect(screen.getByTestId("resting-price-5").textContent).toBe("+5%");
+    fireEvent.click(screen.getByTestId("resting-price-5"));
+    expect(screen.getByTestId("resting-limit-price")).toHaveValue("67200.0");
+    fireEvent.click(screen.getByTestId("resting-qty-25"));
+    expect(screen.getByTestId("resting-limit-qty")).toHaveValue("0.003");
+  });
+
+  it("take profit and stop loss count from the held entry, by button or typed", () => {
+    const { onPlace } = panel({ positionSide: "LONG", entry: 60000, tick: 0.1 });
+    fireEvent.click(screen.getByTestId("resting-tp-10"));
+    expect(screen.getByTestId("resting-tp-price")).toHaveValue("66000.0");
+    fireEvent.click(screen.getByTestId("resting-sl-3"));
+    expect(screen.getByTestId("resting-sl-price")).toHaveValue("58200.0");
+    fireEvent.change(screen.getByTestId("resting-sl-pct"), { target: { value: "7" } });
+    expect(screen.getByTestId("resting-sl-price")).toHaveValue("55800.0");
+    fireEvent.click(screen.getByTestId("resting-submit"));
+    expect(onPlace).toHaveBeenCalledWith({ kind: "TAKE_PROFIT", side: "LONG", price: "66000.0" });
+  });
+
+  it("with only a resting long entry, the triggers count from that entry", () => {
+    panel({ rows: [entry("a", 46000, "LONG")], tick: 0.1 });
+    fireEvent.click(screen.getByTestId("resting-tp-10"));
+    expect(screen.getByTestId("resting-tp-price")).toHaveValue("50600.0");
+  });
+
+  it("trigger % buttons stay shut until there is a price to count from", () => {
+    panel({ tick: 0.1 });
+    expect(screen.getByTestId("resting-tp-10")).toBeDisabled();
+    expect(screen.getByTestId("resting-sl-pct")).toBeDisabled();
+  });
+
+  it("shows the margin and the amounts a trigger would make or lose, in won", () => {
+    panel({ tick: 0.1, leverage: 5, krwPerUsdt: 1500 });
+    fireEvent.change(screen.getByTestId("resting-limit-price"), { target: { value: "50000" } });
+    fireEvent.change(screen.getByTestId("resting-limit-qty"), { target: { value: "0.02" } });
+    expect(screen.getByTestId("resting-cost").textContent).toContain("₩300,000");
+    expect(screen.getByTestId("resting-cost").textContent).toContain("200 USDT");
+    expect(screen.getByTestId("resting-summary").textContent).toContain("₩1,500,000");
+    fireEvent.click(screen.getByTestId("resting-tp-10"));
+    expect(screen.getByTestId("resting-tp-pnl").textContent).toContain("+₩150,000");
+    fireEvent.click(screen.getByTestId("resting-sl-5"));
+    expect(screen.getByTestId("resting-sl-pnl").textContent).toContain("-₩75,000");
+  });
+
+  it("a trigger picked as a percentage follows the entry when the entry moves", () => {
+    panel({ tick: 0.1 });
+    fireEvent.change(screen.getByTestId("resting-limit-price"), { target: { value: "50000" } });
+    fireEvent.change(screen.getByTestId("resting-limit-qty"), { target: { value: "0.02" } });
+    fireEvent.click(screen.getByTestId("resting-sl-5"));
+    expect(screen.getByTestId("resting-sl-price")).toHaveValue("47500.0");
+    fireEvent.change(screen.getByTestId("resting-limit-price"), { target: { value: "40000" } });
+    expect(screen.getByTestId("resting-sl-price")).toHaveValue("38000.0");
+  });
+
+  it("each trigger has a clear button", () => {
+    const onSubmit = vi.fn();
+    panel({ tick: 0.1, onSubmit });
+    fireEvent.change(screen.getByTestId("resting-limit-price"), { target: { value: "50000" } });
+    fireEvent.change(screen.getByTestId("resting-limit-qty"), { target: { value: "0.02" } });
+    fireEvent.click(screen.getByTestId("resting-sl-5"));
+    fireEvent.click(screen.getByTestId("resting-sl-clear"));
+    expect(screen.getByTestId("resting-sl-price")).toHaveValue("");
+    fireEvent.click(screen.getByTestId("resting-submit"));
+    expect(onSubmit).toHaveBeenCalledWith([{ kind: "LIMIT", side: "LONG", price: "50000", qty: "0.02" }]);
+  });
+
+  it("leverage is chosen here and locked while a position is held", () => {
+    const onLeverage = vi.fn();
+    panel({ leverage: 10, onLeverage });
+    expect(screen.getByTestId("resting-leverage-10")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByTestId("resting-leverage-5"));
+    expect(onLeverage).toHaveBeenCalledWith(5);
+    expect(screen.queryByTestId("resting-leverage-3")).toBeNull();
+    const typed = screen.getByTestId("resting-leverage-input");
+    fireEvent.change(typed, { target: { value: "7" } });
+    fireEvent.keyDown(typed, { key: "Enter" });
+    expect(onLeverage).toHaveBeenCalledWith(7);
+    cleanup();
+    panel({ leverage: 10, onLeverage, leverageLocked: true, positionSide: "LONG" });
+    expect(screen.getByTestId("resting-leverage-5")).toBeDisabled();
   });
 });

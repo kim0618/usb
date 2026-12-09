@@ -288,6 +288,7 @@ def capture(engine: PaperEngine, *, segment_index: int, tape_records: int,
             "charges_at_anchor": str(account.charges_at_anchor),
             "reset_count": account.reset_count,
             "last_reset_ts_ms": account.last_reset_ts_ms,
+            "margin_mode": account.margin_mode,
         },
         "position": {
             "signed_qty": str(position.signed_qty),
@@ -333,6 +334,8 @@ def restore(payload: dict[str, Any], config: PaperRunConfig, tiers: RiskTierTabl
         charges_at_anchor=Decimal(account_payload["charges_at_anchor"]),
         reset_count=int(account_payload["reset_count"]),
         last_reset_ts_ms=account_payload["last_reset_ts_ms"],
+        # Absent from checkpoints taken before the margin switch existed, which were isolated.
+        margin_mode=account_payload.get("margin_mode", "ISOLATED"),
         position=Position(
             signed_qty=Decimal(position_payload["signed_qty"]),
             avg_entry=Decimal(position_payload["avg_entry"]),

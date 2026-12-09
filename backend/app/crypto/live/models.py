@@ -268,8 +268,8 @@ class LivePosition:
 class SymbolConfig:
     """`GET /fapi/v1/symbolConfig` - the account's leverage and margin mode for one symbol.
 
-    V1 reads this and never writes it. `POST /fapi/v1/marginType` is on the endpoint deny list,
-    so the margin mode shown here cannot be changed by this process even by mistake.
+    Leverage and margin mode are written through `LiveOrderRouter.set_leverage` and
+    `set_margin_type`; after either write this is re-read and the re-read is what is shown.
     """
     symbol: str
     margin_type: str

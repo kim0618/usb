@@ -16,7 +16,7 @@ from decimal import Decimal
 from typing import Any
 
 from . import LEDGER_SCHEMA_VERSION, PAPER_ENGINE_VERSION
-from .account import Account, Position, SIDE_LONG, SIDE_SHORT
+from .account import CROSSED, MARGIN_MODES, Account, Position, SIDE_LONG, SIDE_SHORT
 from .book import BookSide, NoLiquidity, Quote, walk_book
 from .config import PAPER_LEVERAGE_CEILING_FLOOR, PaperRunConfig
 from .instrument import RiskTierTable
@@ -531,6 +531,26 @@ class PaperEngine:
         self.ledger.append(ts_ms=ts_ms, event_type=EventType.LEVERAGE_CHANGE,
                            previous_leverage=previous, leverage=leverage)
 
+    def set_margin_mode(self, *, ts_ms: int, margin_mode: str) -> None:
+        """ISOLATED or CROSSED, only while flat and with nothing resting - the same two refusals
+        Binance gives (-4048, -4047), so the paper rehearsal is not looser than the live one."""
+        value = str(margin_mode).strip().upper()
+        value = CROSSED if value == "CROSS" else value
+        if value not in MARGIN_MODES:
+            raise ValueError(f"margin mode must be ISOLATED or CROSSED, got {margin_mode!r}")
+        if not self.account.position.is_flat:
+            raise OrderRejected("MARGIN_TYPE_POSITION_OPEN",
+                                "margin mode can only change while the position is flat")
+        if self.resting.orders:
+            raise OrderRejected("MARGIN_TYPE_ORDERS_OPEN",
+                                "margin mode can only change while no order is resting")
+        previous = self.account.margin_mode
+        if previous == value:
+            return
+        self.account.margin_mode = value
+        self.ledger.append(ts_ms=ts_ms, event_type=EventType.MARGIN_MODE_CHANGE,
+                           previous_margin_mode=previous, margin_mode=value)
+
     def set_mode(self, *, ts_ms: int, action: str, confirmed: bool = False,
                  reason: str = "OPERATOR") -> dict[str, Any]:
         previous = self.state.transition(action, confirmed=confirmed)
@@ -637,6 +657,7 @@ class PaperEngine:
             "run_id": self.config.run_id,
             "state": self.state.view(),
             "leverage": self.leverage,
+            "margin_type": self.account.margin_mode,
             "quote": ({"ts_ms": quote.ts_ms, "best_bid": quote.best_bid, "best_ask": quote.best_ask,
                        "spread": quote.spread, "mid": quote.mid, "mark_price": quote.mark_price,
                        "last_price": quote.last_price, "index_price": quote.index_price,
@@ -681,6 +702,11 @@ def apply_tape_record(engine: PaperEngine, record: dict[str, Any]) -> None:
     elif command == "SET_LEVERAGE":
         try:
             engine.set_leverage(ts_ms=ts_ms, leverage=Decimal(str(payload["leverage"])))
+        except (OrderRejected, ValueError):
+            pass
+    elif command == "SET_MARGIN_MODE":
+        try:
+            engine.set_margin_mode(ts_ms=ts_ms, margin_mode=str(payload["margin_mode"]))
         except (OrderRejected, ValueError):
             pass
     elif command == "SET_MODE":

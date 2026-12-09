@@ -317,10 +317,10 @@ def test_the_current_leverage_is_always_offered_even_off_the_ladder(live, monkey
     assert body["current"] == "7"
 
 
-def test_the_leverage_route_says_margin_mode_is_read_only(live) -> None:
+def test_the_leverage_route_says_when_margin_mode_can_change(live) -> None:
     client, *_ = live
     body = client.get("/api/crypto/binance/leverage").json()
-    assert "Binance" in body["margin_type_note"]
+    assert "포지션" in body["margin_type_note"] and "주문" in body["margin_type_note"]
 
 
 def test_reading_leverage_options_sends_no_trade_request(live) -> None:

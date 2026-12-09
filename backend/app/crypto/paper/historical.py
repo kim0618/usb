@@ -165,7 +165,7 @@ def _rate_at(funding: Sequence[tuple[int, Decimal]], ts_ms: int) -> Decimal | No
 
 #: Commands that set the run up rather than act on a quote. They sort before the market
 #: record sharing their timestamp; everything else sorts after it.
-LIFECYCLE_COMMANDS = ("START", "SET_LEVERAGE")
+LIFECYCLE_COMMANDS = ("START", "SET_LEVERAGE", "SET_MARGIN_MODE")
 
 
 def as_tape_records(market_records: Sequence[dict[str, Any]],

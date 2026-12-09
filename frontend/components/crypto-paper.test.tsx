@@ -249,7 +249,7 @@ describe("order ticket", () => {
   it("locks the leverage selector while a position is open", () => {
     render(<OrderTicket state={withPosition()} onAction={noop} busy={false} error={null} />);
     expect(screen.getByRole("button", { name: "20x" })).toBeDisabled();
-    expect(screen.getByText(/레버리지 변경 불가/)).toBeInTheDocument();
+    expect(screen.getByText(/레버리지·마진 모드 변경 불가/)).toBeInTheDocument();
   });
 
   it("blocks new entries while the feed is stale but still lets the position be closed", () => {
@@ -653,5 +653,33 @@ describe("quick position size", () => {
     expect(isHighRisk("10", "MAX")).toBe(false);
     expect(isHighRisk("50", "75%")).toBe(false);
     expect(isHighRisk("50", null)).toBe(false);
+  });
+});
+
+describe("margin type switch", () => {
+  it("shows isolated as current and sends cross", () => {
+    const spy = vi.spyOn(cryptoApi, "marginType").mockResolvedValue({} as never);
+    const actions: Array<() => Promise<unknown>> = [];
+    render(<OrderTicket state={baseState({ margin_type: "ISOLATED" })} busy={false} error={null}
+      onAction={run => { actions.push(run); }} />);
+    expect(screen.getByTestId("paper-margin-isolated")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByTestId("paper-margin-crossed"));
+    expect(actions).toHaveLength(1);
+    void actions[0]();
+    expect(spy).toHaveBeenCalledWith(expect.any(String), "CROSSED");
+  });
+
+  it("is locked while a position is held", () => {
+    render(<OrderTicket state={withPosition()} busy={false} error={null} onAction={() => {}} />);
+    expect(screen.getByTestId("paper-margin-crossed")).toBeDisabled();
+  });
+
+  it("is locked and says why while an order rests", () => {
+    const resting = [{ order_id: "a", kind: "LIMIT", side: "LONG", price: "85000", qty: "0.001",
+                       created_ts_ms: 1 }] as unknown as CryptoState["resting_orders"];
+    render(<OrderTicket state={baseState({ resting_orders: resting })} busy={false} error={null}
+      onAction={() => {}} />);
+    expect(screen.getByTestId("paper-margin-crossed")).toBeDisabled();
+    expect(screen.getByTestId("paper-margin-locked")).toBeInTheDocument();
   });
 });

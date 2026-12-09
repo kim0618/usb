@@ -54,6 +54,18 @@ function useIsWide() {
   return wide;
 }
 
+
+/** The order ticket's quick sizes, handed to the resting panel so a limit entry can be sized
+ *  with the same server-priced buttons instead of a typed quantity. */
+function restingSizes(sides: Partial<Record<"LONG" | "SHORT",
+    { presets?: { label: string; qty: string; feasible: boolean }[] }>> | null | undefined) {
+  if (!sides) return null;
+  return {
+    LONG: sides.LONG?.presets?.map(({ label, qty, feasible }) => ({ label, qty, feasible })) ?? [],
+    SHORT: sides.SHORT?.presets?.map(({ label, qty, feasible }) => ({ label, qty, feasible })) ?? [],
+  };
+}
+
 export function CryptoTerminal({ marketContext }: {
   /** Rendered under the chart on a wide screen and under the order ticket on a phone.
    *
@@ -245,6 +257,7 @@ export function CryptoTerminal({ marketContext }: {
               <div className="space-y-3">
                 <LiveLeveragePanel account={account} options={binance.leverage} compact
                   onSelect={binance.changeLeverage} busy={binance.busy}
+                  onMarginType={binance.changeMarginType} openOrders={liveResting.rows.length}
                   error={binance.leverageError} />
                 <LiveOrderTicket account={account} onOrder={binance.order} busy={binance.busy}
                   error={binance.actionError} preview={binance.preview}
@@ -256,8 +269,21 @@ export function CryptoTerminal({ marketContext }: {
                   mark={num(account.mark?.mark_price ?? null)} bid={num(account.book?.best_bid ?? null)}
                   ask={num(account.book?.best_ask ?? null)} busy={liveResting.busy || binance.busy}
                   error={liveResting.error} disabled={!gate.tradable}
+                  tick={num(account.filters?.price_tick != null ? String(account.filters.price_tick) : null)}
+                  sizes={restingSizes(binance.sizing?.sides)}
+                  entry={account.position && !account.position.is_flat
+                    ? num(account.position.entry_price) : null}
+                  positionQty={account.position && !account.position.is_flat
+                    ? num(account.position.qty) : null}
+                  leverage={num(account.symbol_config?.leverage ?? null)}
+                  onLeverage={value => { void binance.changeLeverage(value); }}
+                  leverageLocked={Boolean(account.position && !account.position.is_flat)}
+                  krwPerUsdt={num(account.krw_per_usdt)}
                   disabledNote="예약 주문도 실주문입니다. LIVE 거래를 활성화한 뒤 걸거나 취소할 수 있습니다."
                   onPlace={order => liveResting.act(() => liveResting.place(order))}
+                  onSubmit={orders => liveResting.act(async () => {
+                    for (const order of orders) await liveResting.place(order);
+                  })}
                   onCancel={row => liveResting.act(() => liveResting.cancel(row))} />
                 {account.position && !account.position.is_flat && (
                   // AUTO is out of scope for the multi-symbol step, so the guard still watches
@@ -333,7 +359,18 @@ export function CryptoTerminal({ marketContext }: {
       mark={num(state.quote?.mark_price ?? null)} bid={num(state.quote?.best_bid ?? null)}
       ask={num(state.quote?.best_ask ?? null)} busy={paperResting.busy || terminal.busy}
       error={paperResting.error}
+      tick={num(state.instrument?.tick_size ?? null)}
+      sizes={restingSizes(terminal.sizing?.sides)}
+      entry={num(state.account?.avg_entry ?? null)}
+      positionQty={state.account?.position_side ? num(state.account.position_qty) : null}
+      leverage={num(state.leverage)}
+      onLeverage={value => terminal.act(() => cryptoApi.leverage(symbol, String(value)))}
+      leverageLocked={Boolean(state.account?.position_side)}
+      krwPerUsdt={num(state.fx?.krw_per_usdt ?? null)}
       onPlace={order => paperResting.act(() => cryptoApi.resting(symbol, order))}
+      onSubmit={orders => paperResting.act(async () => {
+        for (const order of orders) await cryptoApi.resting(symbol, order);
+      })}
       onCancel={row => paperResting.act(() => cryptoApi.cancelResting(symbol, row.id))} />
   );
 
