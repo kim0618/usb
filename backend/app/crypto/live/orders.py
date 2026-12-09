@@ -59,13 +59,20 @@ UNSUPPORTED_MARGIN_TYPE = "UNSUPPORTED_MARGIN_TYPE"
 MARGIN_TYPE_POSITION_OPEN = "MARGIN_TYPE_POSITION_OPEN"
 MARGIN_TYPE_ORDERS_OPEN = "MARGIN_TYPE_ORDERS_OPEN"
 MARGIN_TYPE_CHECK_FAILED = "MARGIN_TYPE_CHECK_FAILED"
-#: Binance: -4046 "No need to change margin type", -4047 open orders, -4048 position exists.
+MARGIN_TYPE_MULTI_ASSETS = "MARGIN_TYPE_MULTI_ASSETS"
+#: Binance: -4046 "No need to change margin type", -4047 open orders, -4048 position exists,
+#: -4168 JOINT_MARGIN_REJECT_WITH_ISOLATED "Unable to adjust to isolated-margin mode under the
+#: Multi-Assets mode". The account-wide asset mode is not switched from here
+#: (`/fapi/v1/multiAssetsMargin` stays denied); the operator changes it in the Binance app.
 _MARGIN_NO_CHANGE = -4046
 _MARGIN_EXCHANGE_REFUSALS = {
     -4047: (MARGIN_TYPE_ORDERS_OPEN,
             "열린 주문이 있어 마진 모드를 바꿀 수 없습니다. 주문을 모두 취소한 뒤 다시 시도하세요."),
     -4048: (MARGIN_TYPE_POSITION_OPEN,
             "포지션 보유 중에는 마진 모드를 바꿀 수 없습니다. 청산 후 다시 시도하세요."),
+    -4168: (MARGIN_TYPE_MULTI_ASSETS,
+            "계정이 멀티에셋 모드라 격리를 쓸 수 없습니다. Binance 앱 선물 설정에서 "
+            "자산 모드를 단일 자산 모드로 바꾼 뒤 다시 시도하세요."),
 }
 #: The self-imposed ceiling from `BINANCE_LIVE_MAX_QTY`, distinct from Binance's own
 #: `QTY_ABOVE_MARKET_MAXIMUM` so a report can tell "we refused this" from "the exchange would".
@@ -179,8 +186,7 @@ class LiveOrderRouter:
         if not self.config.trading_enabled:
             return (f"실주문이 잠겨 있습니다. 이 서버는 {TRADING_FLAG_ENV}=false 입니다. "
                     "서버 설정을 바꿔야 열립니다.")
-        return ("실주문이 잠겨 있습니다. LIVE 수동매매가 무장돼 있지 않습니다. "
-                "화면에서 무장한 뒤 다시 시도하세요(무장은 제한 시간이 지나면 자동 해제됩니다).")
+        return "거래 활성화 후 다시 시도하세요."
 
     def gate_view(self) -> dict[str, Any]:
         armed = self.armed  # first, so the client flag below is read after any expiry
@@ -463,7 +469,7 @@ class LiveOrderRouter:
             self.mirror.append(LiveEvent.LEVERAGE_INTENT, symbol=self.config.symbol,
                                leverage=leverage, gates=self.gate_view())
         if not self.armed:
-            message = f"레버리지 변경도 실계좌 쓰기입니다. {self._locked_message()}"
+            message = self._locked_message()
             self._record(LiveEvent.LEVERAGE_REFUSED, stage="GATE", symbol=self.config.symbol,
                          code=LIVE_TRADING_DISABLED, message=message)
             raise OrderRefused(LIVE_TRADING_DISABLED, message)
@@ -548,7 +554,7 @@ class LiveOrderRouter:
                          code=UNSUPPORTED_MARGIN_TYPE, requested=requested, message=message)
             raise OrderRefused(UNSUPPORTED_MARGIN_TYPE, message)
         if not self.armed:
-            message = f"마진 모드 변경도 실계좌 쓰기입니다. {self._locked_message()}"
+            message = self._locked_message()
             self._record(LiveEvent.MARGIN_TYPE_REFUSED, stage="GATE", symbol=symbol,
                          code=LIVE_TRADING_DISABLED, message=message)
             raise OrderRefused(LIVE_TRADING_DISABLED, message)
@@ -604,4 +610,4 @@ __all__ = ["LiveOrderRouter", "OrderPlan", "OrderRefused", "OPEN", "CLOSE", "BUY
            "UNSUPPORTED_LEVERAGE", "LEVERAGE_CONSTRAINT_UNAVAILABLE",
            "ACCOUNT_LEVERAGE_NOT_YET_AVAILABLE", "SYMBOL_MISMATCH", "client_order_id",
            "MARGIN_TYPES", "UNSUPPORTED_MARGIN_TYPE", "MARGIN_TYPE_POSITION_OPEN",
-           "MARGIN_TYPE_ORDERS_OPEN", "MARGIN_TYPE_CHECK_FAILED"]
+           "MARGIN_TYPE_ORDERS_OPEN", "MARGIN_TYPE_CHECK_FAILED", "MARGIN_TYPE_MULTI_ASSETS"]

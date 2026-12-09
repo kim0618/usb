@@ -1455,7 +1455,7 @@ export function useBinanceLive(enabled: boolean, symbol: string = DEFAULT_SYMBOL
 
   /** Sends the change and then re-reads. Nothing is applied to the screen optimistically: the
    *  leverage shown after this resolves is the one Binance reported back. */
-  const changeLeverage = useCallback(async (value: number) => {
+  const changeLeverage = useCallback(async (value: number): Promise<boolean> => {
     setBusy(true);
     setLeverageError(null);
     try {
@@ -1465,16 +1465,17 @@ export function useBinanceLive(enabled: boolean, symbol: string = DEFAULT_SYMBOL
       await refresh();
       await refreshLeverage();
       await refreshSizing();
+      return true;
     } catch (exc) {
-      setLeverageError(exc instanceof CryptoApiError
-        ? `${liveBlockerLabel(exc.code)} · ${exc.message}` : String(exc));
+      setLeverageError(exc instanceof CryptoApiError ? exc.message : String(exc));
+      return false;
     } finally {
       setBusy(false);
     }
   }, [refresh, refreshLeverage, refreshSizing]);
 
   /** Same discipline as leverage: send, then show what Binance reports. */
-  const changeMarginType = useCallback(async (value: "ISOLATED" | "CROSSED") => {
+  const changeMarginType = useCallback(async (value: "ISOLATED" | "CROSSED"): Promise<boolean> => {
     setBusy(true);
     setLeverageError(null);
     try {
@@ -1484,9 +1485,10 @@ export function useBinanceLive(enabled: boolean, symbol: string = DEFAULT_SYMBOL
       await refresh();
       await refreshLeverage();
       await refreshSizing();
+      return true;
     } catch (exc) {
-      setLeverageError(exc instanceof CryptoApiError
-        ? `${liveBlockerLabel(exc.code)} · ${exc.message}` : String(exc));
+      setLeverageError(exc instanceof CryptoApiError ? exc.message : String(exc));
+      return false;
     } finally {
       setBusy(false);
     }

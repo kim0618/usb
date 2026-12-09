@@ -131,7 +131,8 @@ def test_no_need_to_change_is_success(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("code,expected", [(-4047, orders.MARGIN_TYPE_ORDERS_OPEN),
-                                           (-4048, orders.MARGIN_TYPE_POSITION_OPEN)])
+                                           (-4048, orders.MARGIN_TYPE_POSITION_OPEN),
+                                           (-4168, orders.MARGIN_TYPE_MULTI_ASSETS)])
 def test_binance_refusals_become_the_same_named_reasons(tmp_path: Path, code, expected) -> None:
     fake = flat_fake()
     fake.fail("POST", MARGIN, 400, code, "refused")

@@ -639,6 +639,7 @@ export const LIVE_BLOCKER_LABELS: Record<string, string> = {
   MARGIN_TYPE_POSITION_OPEN: "포지션 보유 중 변경 불가",
   MARGIN_TYPE_ORDERS_OPEN: "열린 주문 있음",
   MARGIN_TYPE_CHECK_FAILED: "열린 주문 확인 실패",
+  MARGIN_TYPE_MULTI_ASSETS: "멀티에셋 모드라 격리 불가",
   MARGIN_TYPE_RESYNC_FAILED: "계좌 동기화 실패",
   MARGIN_TYPE_CONFIRMATION_FAILED: "변경 확인 실패",
   MARGIN_TYPE_TIMEOUT: "Binance 응답 지연",
@@ -687,9 +688,12 @@ export const ACTIVATE_CONFIRM_NOTE = "실제 Binance 계좌에서 주문이 실�
  */
 export const LIVE_DEFAULT_LEVERAGE = 10;
 
+/** Put on a flat symbol with nothing resting, once per arm session (crypto-terminal.tsx). */
+export const LIVE_DEFAULT_MARGIN_TYPE = "ISOLATED" as const;
+
 export const LIVE_LEVERAGE_POLICY_NOTE =
-  `운영 기본은 ${LIVE_DEFAULT_LEVERAGE}x입니다. 화면이 알아서 바꾸지 않으니 ` +
-  `필요하면 ${LIVE_DEFAULT_LEVERAGE}x를 눌러 직접 변경하세요.`;
+  `운영 기본은 격리 · ${LIVE_DEFAULT_LEVERAGE}x입니다. 거래를 활성화하면 포지션과 주문이 없는 ` +
+  `종목에 한 번 맞추고, 그 뒤에 직접 고른 값은 다음 활성화까지 그대로 둡니다.`;
 
 /** Shown before the server's own `margin_type_note` has arrived. */
 export const MARGIN_MODE_READONLY_NOTE =

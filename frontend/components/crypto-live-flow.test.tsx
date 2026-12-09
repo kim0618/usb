@@ -18,9 +18,10 @@ import { ARM_CONFIRMATION } from "@/lib/crypto-live";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function fakeBinance({ capability = true }: { capability?: boolean } = {}) {
+function fakeBinance({ capability = true, resting = null, marginRefusal = false }: {
+  capability?: boolean; resting?: unknown[] | null; marginRefusal?: boolean } = {}) {
   const server = { armed: false, ready: true, stale: false, posted: [] as string[],
-                   orders: [] as unknown[] };
+                   orders: [] as unknown[], settings: [] as string[] };
   const armView = () => ({
     armed: server.armed, armed_by: server.armed ? "SESSION" : null,
     armed_at_ms: server.armed ? 1 : null, expires_at_ms: server.armed ? 2 : null,
@@ -87,6 +88,23 @@ function fakeBinance({ capability = true }: { capability?: boolean } = {}) {
       return ok(armView());
     }
     if (url.includes("/binance/disarm")) { server.armed = false; return ok(armView()); }
+    if (resting != null && url.includes("/binance/resting")) {
+      return ok({ symbol: "BTCUSDT", orders: resting, ours: 0, others: resting.length,
+                  last_cleanup: null, read_at_ms: 1 });
+    }
+    if (url.includes("/binance/margin-type") && method === "POST") {
+      server.settings.push(`margin:${JSON.parse(String(init?.body)).margin_type}`);
+      if (marginRefusal) {
+        return { ok: false, status: 409, json: async () => ({ error: {
+          code: "MARGIN_TYPE_MULTI_ASSETS",
+          message: "계정이 멀티에셋 모드라 격리를 쓸 수 없습니다." } }) };
+      }
+      return ok({ symbol: "BTCUSDT", requested: "ISOLATED", margin_type: "ISOLATED", response: {} });
+    }
+    if (url.includes("/binance/leverage") && method === "POST") {
+      server.settings.push(`leverage:${JSON.parse(String(init?.body)).leverage}`);
+      return ok({ symbol: "BTCUSDT", requested: "10", leverage: "10", response: {} });
+    }
     if (url.includes("/binance/leverage")) {
       return ok({ symbol: "BTCUSDT", current: "20", margin_type: "CROSSED", max_leverage: 50,
                   options: [1, 5, 10, 20], brackets: [], notional_coef: null,
@@ -200,3 +218,43 @@ describe("BINANCE LIVE, from entering the screen to a filled order", () => {
       .toHaveTextContent("BINANCE_LIVE_TRADING_ENABLED=false");
   });
 });
+
+describe("LIVE defaults: 격리 · 10x on arm", () => {
+  const arm = async () => {
+    fireEvent.click(screen.getByTestId("live-activate"));
+    fireEvent.click(screen.getByTestId("live-activate-confirm"));
+    await waitFor(() => expect(screen.getByTestId("live-trade-state")).toHaveTextContent("거래가능"));
+  };
+
+  it("puts a flat symbol with nothing resting on isolated 10x, leverage first, once", async () => {
+    const server = fakeBinance({ resting: [] });
+    await enterLive();
+    expect(server.settings).toEqual([]);
+    await arm();
+    await waitFor(() => expect(server.settings).toEqual(["leverage:10", "margin:ISOLATED"]));
+    await waitFor(() => expect(screen.getByTestId("live-defaults-note"))
+      .toHaveTextContent("BTCUSDT 기본값 적용: 격리 · 10x"));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(server.settings).toEqual(["leverage:10", "margin:ISOLATED"]);
+  });
+
+  it("keeps the margin refusal on screen and does not claim the defaults applied", async () => {
+    const server = fakeBinance({ resting: [], marginRefusal: true });
+    await enterLive();
+    await arm();
+    await waitFor(() => expect(server.settings).toEqual(["leverage:10", "margin:ISOLATED"]));
+    await waitFor(() => expect(screen.getAllByText("계정이 멀티에셋 모드라 격리를 쓸 수 없습니다.").length)
+      .toBeGreaterThan(0));
+    expect(screen.queryByTestId("live-defaults-note")).toBeNull();
+  });
+
+  it("leaves the settings alone while an order rests", async () => {
+    const server = fakeBinance({ resting: [{ kind: "LIMIT", side: "LONG", price: "46000", qty: "0.02",
+                                             ours: false, source: "ORDER", id: "1" }] });
+    await enterLive();
+    await arm();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(server.settings).toEqual([]);
+  });
+});
+

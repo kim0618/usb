@@ -22,8 +22,8 @@ import { DEFAULT_SYMBOL } from "@/lib/crypto-symbols";
 import type { ChartTimeframe } from "@/lib/crypto-paper";
 import { cryptoApi, num, positionOpenedMs, positionOverlays } from "@/lib/crypto-paper";
 import type { ContextView } from "@/lib/btc-context";
-import { ARM_NOTE, LIVE_CHART_SOURCE_NOTE, LIVE_LOCK_NOTE, liveLeverageValidity, liveOverlays,
-  liveTradeGate }
+import { ARM_NOTE, LIVE_CHART_SOURCE_NOTE, LIVE_DEFAULT_LEVERAGE, LIVE_DEFAULT_MARGIN_TYPE,
+  LIVE_LOCK_NOTE, liveLeverageValidity, liveOverlays, liveTradeGate }
   from "@/lib/crypto-live";
 import type { AccountSource } from "@/lib/crypto-live";
 
@@ -129,6 +129,39 @@ export function CryptoTerminal({ marketContext }: {
   const binance = useBinanceLive(source === "BINANCE_LIVE", symbol);
   const liveResting = useLiveResting(symbol, source === "BINANCE_LIVE");
   const paperResting = usePaperResting(terminal.refresh);
+
+  /** The operator's defaults, 격리 · 10x, put on a LIVE symbol once per arm session.
+   *
+   *  Only when the change is free: the session is armed (the operator's own act), the symbol is
+   *  flat and Binance reports no order resting on it, so neither switch can be refused or touch a
+   *  live position. Once per symbol per arm: a leverage the operator then picks by hand stays
+   *  until the next arm, and a failure is not retried in a loop. */
+  const defaultsApplied = useRef(new Set<string>());
+  const [defaultsNote, setDefaultsNote] = useState<string | null>(null);
+  const liveAccount = binance.account;
+  const liveView = liveResting.view;
+  const armedAt = binance.arm?.armed ? binance.arm.armed_at_ms : null;
+  useEffect(() => {
+    if (source !== "BINANCE_LIVE" || armedAt == null || binance.busy) return;
+    if (!liveAccount?.ready || liveAccount.symbol !== symbol || !liveAccount.symbol_config) return;
+    if (liveAccount.position && !liveAccount.position.is_flat) return;
+    if (!liveView || liveView.symbol !== symbol || liveView.orders.length > 0) return;
+    const key = `${armedAt}:${symbol}`;
+    if (defaultsApplied.current.has(key)) return;
+    defaultsApplied.current.add(key);
+    const config = liveAccount.symbol_config;
+    const needMargin = String(config.margin_type).toUpperCase() !== LIVE_DEFAULT_MARGIN_TYPE;
+    const needLeverage = Number(config.leverage) !== LIVE_DEFAULT_LEVERAGE;
+    if (!needMargin && !needLeverage) return;
+    void (async () => {
+      // Leverage first: a margin refusal (e.g. -4168 under Multi-Assets) must stay on screen,
+      // and every change call clears the previous error before it runs.
+      const leverageOk = needLeverage ? await binance.changeLeverage(LIVE_DEFAULT_LEVERAGE) : true;
+      const marginOk = needMargin ? await binance.changeMarginType(LIVE_DEFAULT_MARGIN_TYPE) : true;
+      if (leverageOk && marginOk) setDefaultsNote(`${symbol} 기본값 적용: 격리 · ${LIVE_DEFAULT_LEVERAGE}x`);
+    })();
+  }, [source, armedAt, symbol, liveAccount, liveView, binance]);
+  useEffect(() => { setDefaultsNote(null); }, [symbol, source]);
   /** The position and price the context under the chart is measured from: the account on screen,
    *  read from the same objects its own chart lines are drawn from. Read only. */
   const contextView = useMemo<ContextView>(() => (source === "BINANCE_LIVE"
@@ -255,6 +288,9 @@ export function CryptoTerminal({ marketContext }: {
               {/* Size, leverage and the two order buttons in one column, in the order they are
                   used, the way the paper ticket reads. */}
               <div className="space-y-3">
+                {defaultsNote && (
+                  <p className="text-[11px] text-muted" data-testid="live-defaults-note">{defaultsNote}</p>
+                )}
                 <LiveLeveragePanel account={account} options={binance.leverage} compact
                   onSelect={binance.changeLeverage} busy={binance.busy}
                   onMarginType={binance.changeMarginType} openOrders={liveResting.rows.length}
