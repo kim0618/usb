@@ -152,7 +152,7 @@ def test_arming_alone_cannot_trade_without_the_capability_flag() -> None:
 def test_capability_alone_cannot_trade_without_an_arm() -> None:
     router, _session, _ = _router(env_capability=True)
     assert router.armed is False
-    assert "무장" in router._locked_message()
+    assert router._locked_message() == "거래 활성화 후 다시 시도하세요."
 
 
 def test_both_together_open_the_gate_and_the_window_closing_shuts_it(monkeypatch) -> None:

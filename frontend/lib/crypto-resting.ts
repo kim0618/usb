@@ -13,8 +13,10 @@ export type RestingSide = "LONG" | "SHORT";
 export type RestingRow = {
   /** What a cancel names: the paper order id, or Binance's order / algo id. */
   id: string;
-  /** LIVE only: which Binance list the row came from, needed to cancel it. */
-  source?: "ORDER" | "ALGO";
+  /** LIVE only: which Binance list the row came from, needed to cancel it. `PENDING` is a take
+   *  profit / stop loss the server holds until its entry fills (Binance refuses a close-all
+   *  conditional with no position). */
+  source?: "ORDER" | "ALGO" | "PENDING";
   kind: RestingKind | "OTHER";
   /** The position side: the side an entry opens, or the side a take profit / stop loss closes. */
   side: RestingSide;
@@ -22,12 +24,17 @@ export type RestingRow = {
   qty: number | null;
   /** Placed by this terminal. Only these can be cancelled from here. */
   ours: boolean;
+  /** Waiting for the entry to fill; placed on Binance at that moment. */
+  pending?: boolean;
+  /** Why the last attempt to place a pending one failed; retried on the next pass. */
+  lastError?: string | null;
 };
 
 export type LiveRestingRow = {
-  source: "ORDER" | "ALGO"; id: string; client_id: string | null; ours: boolean;
+  source: "ORDER" | "ALGO" | "PENDING"; id: string; client_id: string | null; ours: boolean;
   kind: RestingKind | "OTHER"; type: string | null; side: RestingSide; order_side: string;
   price: string | null; qty: string | null; status: string | null; close_position: boolean;
+  pending?: boolean; last_error?: string | null;
 };
 
 export type LiveRestingView = {
@@ -51,6 +58,7 @@ export function liveRestingRows(view: LiveRestingView | null | undefined): Resti
   return (view?.orders ?? []).map(order => ({
     id: order.id, source: order.source, kind: order.kind, side: order.side,
     price: num(order.price), qty: num(order.qty), ours: order.ours,
+    ...(order.source === "PENDING" ? { pending: true, lastError: order.last_error ?? null } : {}),
   }));
 }
 
@@ -62,7 +70,7 @@ export function restingOverlays(rows: readonly RestingRow[]): ChartOverlay[] {
     const kind = row.kind === "LIMIT" ? "LIMIT_ENTRY" : row.kind;
     const label = row.kind === "LIMIT"
       ? `예약 ${row.side === "LONG" ? "롱" : "숏"}${row.qty != null ? ` ${row.qty}` : ""}`
-      : KIND_LABEL[row.kind];
+      : `${KIND_LABEL[row.kind]}${row.pending ? "(대기)" : ""}`;
     return [{ id: `resting-${row.source ?? "P"}-${row.id}-${index}`, price: row.price, label, kind }];
   });
 }
@@ -87,6 +95,20 @@ export function triggerProblem(kind: "TAKE_PROFIT" | "STOP_LOSS", side: RestingS
   if (wantAbove ? trigger > mark : trigger < mark) return null;
   const name = kind === "TAKE_PROFIT" ? "익절" : "손절";
   return `${side === "LONG" ? "롱" : "숏"} ${name}은 현재 마크 가격보다 ${wantAbove ? "높아야" : "낮아야"} 합니다.`;
+}
+
+/** LIVE with no position: a take profit / stop loss waits for its entry, so it is checked
+ *  against the entries it protects, not the mark. A long's stop sits below every entry and its
+ *  take profit above every entry, or the first fill would set it off at once. */
+export function pendingTriggerProblem(kind: "TAKE_PROFIT" | "STOP_LOSS", side: RestingSide,
+                                      trigger: number, entries: readonly number[]): string | null {
+  if (!(trigger > 0)) return "가격을 입력하세요.";
+  if (entries.length === 0) return null;
+  const wantAbove = (kind === "TAKE_PROFIT") === (side === "LONG");
+  const edge = wantAbove ? Math.max(...entries) : Math.min(...entries);
+  if (wantAbove ? trigger > edge : trigger < edge) return null;
+  const name = kind === "TAKE_PROFIT" ? "익절" : "손절";
+  return `${name}은 지정가 진입 ${edge.toLocaleString("en-US")}보다 ${wantAbove ? "높아야" : "낮아야"} 합니다.`;
 }
 
 /** Why a limit entry price cannot go in: through the book it would fill now. */
@@ -121,7 +143,7 @@ export const liveRestingApi = {
   place: (symbol: string, body: { kind: RestingKind; side: RestingSide; price: string; qty?: string }) =>
     request<unknown>("/api/crypto/binance/resting",
       { method: "POST", body: JSON.stringify({ ...body, symbol }) }),
-  cancel: (symbol: string, source: "ORDER" | "ALGO", orderId: string) =>
+  cancel: (symbol: string, source: "ORDER" | "ALGO" | "PENDING", orderId: string) =>
     request<unknown>("/api/crypto/binance/resting/cancel",
       { method: "POST", body: JSON.stringify({ source, order_id: orderId, symbol }) }),
 };

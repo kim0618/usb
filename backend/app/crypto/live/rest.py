@@ -186,6 +186,24 @@ class BinanceFuturesClient:
                 "close-only permission accepts only reduceOnly MARKET new_order")
         return self._dispatch(endpoint, params)
 
+    def call_protection(self, name: str, params: dict[str, Any]) -> Any:
+        """Narrow permission for a stop loss / take profit the operator registered before the
+        entry filled, placed when the fill arrives (`LiveResting.activate_pending`).
+
+        Close-all conditional only: `closePosition=true` can only ever close, so this cannot open
+        or grow a position. No quantity and no reduceOnly (Binance forbids both beside
+        close-all), and only this terminal's own client id."""
+        endpoint = resolve(name)
+        client_id = params.get("clientAlgoId")
+        if (endpoint.name != "new_algo_order" or params.get("algoType") != "CONDITIONAL"
+                or params.get("type") not in ("STOP_MARKET", "TAKE_PROFIT_MARKET")
+                or params.get("closePosition") != "true"
+                or "quantity" in params or "reduceOnly" in params
+                or not isinstance(client_id, str) or not client_id.startswith("usbm-")):
+            raise TradingDisabled(
+                "protection permission accepts only a close-all conditional of this terminal's own")
+        return self._dispatch(endpoint, params)
+
     def call_cleanup(self, name: str, params: dict[str, Any]) -> Any:
         """Narrow permission for the flat-position cleanup of this terminal's resting orders.
 

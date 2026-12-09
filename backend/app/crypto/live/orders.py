@@ -436,6 +436,27 @@ class LiveOrderRouter:
                      permission="AUTO_EXIT_CLOSE_ONLY", response=response)
         return response
 
+    def place_pending_protection(self, params: dict[str, Any], *, side: str) -> Any:
+        """Place a stop loss / take profit the operator registered while armed, now that the
+        entry it was registered for has filled.
+
+        Independent of the arm TTL, like the exit guard's close and the flat cleanup: the fill is
+        the event, and it happens while nobody is pressing anything. Needs the deployment flag,
+        a position on `side` re-read now, and a close-all conditional (`rest.call_protection`)."""
+        if not self.config.trading_enabled:
+            raise OrderRefused(LIVE_TRADING_DISABLED, self._locked_message())
+        position = self.reader.position()
+        if position.is_flat or position.side != side:
+            raise OrderRefused("PENDING_POSITION_MISMATCH",
+                               "대기 중인 익절·손절과 같은 방향 포지션이 없어 걸지 않았습니다.")
+        client_id = params.get("clientAlgoId")
+        self._record(LiveEvent.ORDER_SENT, client_order_id=client_id,
+                     permission="PENDING_PROTECTION", endpoint="new_algo_order", params=params)
+        response = self.client.call_protection("new_algo_order", params)
+        self._record(LiveEvent.ORDER_RESULT, client_order_id=client_id,
+                     permission="PENDING_PROTECTION", endpoint="new_algo_order", response=response)
+        return response
+
     def cancel_resting_cleanup(self, row: dict[str, Any], *, flat: bool) -> Any:
         """Cancel one of this terminal's resting orders after the position went flat.
 

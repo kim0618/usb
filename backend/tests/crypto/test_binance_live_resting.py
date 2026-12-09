@@ -144,12 +144,20 @@ def test_a_stop_with_no_position_and_no_entry_has_nothing_to_protect(tmp_path) -
     assert caught.value.code == "NOTHING_TO_PROTECT"
 
 
-def test_a_flat_account_with_a_resting_entry_can_take_its_stop(tmp_path) -> None:
+def test_a_flat_account_with_a_resting_entry_registers_its_stop_as_pending(tmp_path) -> None:
+    """Binance refuses a close-all conditional with no position (-4509, live 2026-12-09), so
+    nothing is sent: the stop waits for the fill."""
     book = Book()
     book.orders = [dict(LIMIT_NEW)]
     live, fake, _ = build(tmp_path, book=book)
-    live.resting.place_protection(kind="STOP_LOSS", side="LONG", price="79000.00")
-    assert len(sent(fake, "POST", "/fapi/v1/algoOrder")) == 1
+    live.resting.attach_pending_store(tmp_path / "pending.json")
+    result = live.resting.place_protection(kind="STOP_LOSS", side="LONG", price="79000.00")
+    assert sent(fake, "POST", "/fapi/v1/algoOrder") == []
+    assert result["pending"]["source"] == "PENDING" and str(result["pending"]["price"]) == "79000.00"
+    view = live.resting.view()
+    assert [(row["source"], row["kind"], row["status"]) for row in view["orders"]] == [
+        ("ORDER", "LIMIT", "NEW"), ("PENDING", "STOP_LOSS", "PENDING")]
+    assert '"79000.00"' in (tmp_path / "pending.json").read_text(encoding="utf-8")
 
 
 def test_a_new_stop_is_placed_before_the_old_one_is_cancelled(tmp_path) -> None:
@@ -241,6 +249,138 @@ def test_a_fired_stop_is_a_full_close_on_the_chart(tmp_path) -> None:
     live.resting.reconcile()
     rows = live_executions_from_file(tmp_path / "live" / "events.jsonl", symbol=SYMBOL, account=None)
     assert [(row["event_type"], row["side"], row["qty"]) for row in rows] == [("FULL_CLOSE", "LONG", "0.015")]
+
+
+# ------------------------------------------------------------------ pending protection
+
+def pending_setup(tmp_path, *, entries=("80000.00",)):
+    book = Book()
+    book.orders = [{**LIMIT_NEW, "orderId": 7001 + i, "clientOrderId": f"usbm-limit-{i}",
+                    "price": price} for i, price in enumerate(entries)]
+    live, fake, _ = build(tmp_path, book=book)
+    live.resting.attach_pending_store(tmp_path / "pending.json")
+    return live, fake, book
+
+
+@pytest.mark.parametrize("kind,price", [("STOP_LOSS", "80000.00"), ("STOP_LOSS", "80500.00"),
+                                        ("TAKE_PROFIT", "80000.00"), ("TAKE_PROFIT", "79000.00")])
+def test_a_pending_trigger_on_the_wrong_side_of_an_entry_is_refused(tmp_path, kind, price) -> None:
+    live, _, _ = pending_setup(tmp_path)
+    with pytest.raises(OrderRefused) as caught:
+        live.resting.place_protection(kind=kind, side="LONG", price=price)
+    assert caught.value.code == "PENDING_TRIGGER_CROSSES_ENTRY"
+    assert live.resting.pending == {}
+
+
+def test_a_pending_stop_must_clear_every_entry_and_a_take_profit_may_sit_below_the_mark(tmp_path) -> None:
+    live, _, _ = pending_setup(tmp_path, entries=("80000.00", "79000.00"))
+    with pytest.raises(OrderRefused):
+        live.resting.place_protection(kind="STOP_LOSS", side="LONG", price="79500.00")
+    live.resting.place_protection(kind="STOP_LOSS", side="LONG", price="78500.00")
+    # 81,000 is below the mark (83,500) but above both entries: valid for a position not open yet.
+    live.resting.place_protection(kind="TAKE_PROFIT", side="LONG", price="81000.00")
+    assert sorted(live.resting.pending) == ["STOP_LOSS", "TAKE_PROFIT"]
+
+
+def test_registering_a_pending_stop_needs_the_arm(tmp_path) -> None:
+    live, _, _ = pending_setup(tmp_path)
+    live.client.trading_enabled = False
+    with pytest.raises(OrderRefused) as caught:
+        live.resting.place_protection(kind="STOP_LOSS", side="LONG", price="79000.00")
+    assert caught.value.code == "LIVE_TRADING_DISABLED"
+    assert live.resting.pending == {}
+
+
+def test_the_fill_places_the_pending_stop_as_close_all_even_after_the_arm_expired(tmp_path) -> None:
+    live, fake, book = pending_setup(tmp_path)
+    live.resting.place_protection(kind="STOP_LOSS", side="LONG", price="79000.00")
+    live.resting.reconcile()
+    live.client.trading_enabled = False              # the arm session ran out before the fill
+    book.orders = []
+    book.queried["order"] = {**LIMIT_NEW, "status": "FILLED", "executedQty": "0.015"}
+    fake.position_rows = POSITION_RISK_LONG
+    live.resting.reconcile()
+    (params,) = sent(fake, "POST", "/fapi/v1/algoOrder")
+    assert (params["type"], params["side"], params["closePosition"]) == ("STOP_MARKET", "SELL", "true")
+    assert params["triggerPrice"] == "79000.00" and params["workingType"] == "MARK_PRICE"
+    assert "quantity" not in params and "reduceOnly" not in params
+    assert params["clientAlgoId"].startswith("usbm-stoploss-")
+    assert live.resting.pending == {}
+    assert '"pending": {}' in (tmp_path / "pending.json").read_text(encoding="utf-8")
+
+
+def test_the_pending_stop_needs_the_deployment_flag_and_stays_pending_on_failure(tmp_path) -> None:
+    live, fake, book = pending_setup(tmp_path)
+    live.resting.place_protection(kind="STOP_LOSS", side="LONG", price="79000.00")
+    from dataclasses import replace
+    live.router.config = replace(live.router.config, trading_enabled=False)
+    book.orders = []
+    fake.position_rows = POSITION_RISK_LONG
+    live.resting.reconcile()
+    assert sent(fake, "POST", "/fapi/v1/algoOrder") == []
+    assert live.resting.pending["STOP_LOSS"]["last_error"]
+
+
+def test_an_exchange_refusal_keeps_it_pending_and_the_next_pass_retries(tmp_path) -> None:
+    live, fake, book = pending_setup(tmp_path)
+    live.resting.place_protection(kind="STOP_LOSS", side="LONG", price="79000.00")
+    book.orders = []
+    fake.position_rows = POSITION_RISK_LONG
+    fake.fail_once("POST", "/fapi/v1/algoOrder", 400, -1001, "Internal error")
+    live.resting.reconcile()
+    assert "STOP_LOSS" in live.resting.pending and live.resting.pending["STOP_LOSS"]["last_error"]
+    assert len(sent(fake, "POST", "/fapi/v1/algoOrder")) == 1
+    live.resting.reconcile()                          # the next watch pass
+    assert len(sent(fake, "POST", "/fapi/v1/algoOrder")) == 2
+    assert live.resting.pending == {}
+
+
+def test_a_mark_already_through_the_stop_at_the_fill_closes_at_market(tmp_path) -> None:
+    live, fake, book = pending_setup(tmp_path)
+    live.resting.place_protection(kind="STOP_LOSS", side="LONG", price="79000.00")
+    book.orders = []
+    fake.position_rows = [{**POSITION_RISK_LONG[0], "markPrice": "78500.00"}]
+    live.resting.reconcile()
+    assert sent(fake, "POST", "/fapi/v1/algoOrder") == []
+    (close,) = sent(fake, "POST", "/fapi/v1/order")
+    assert (close["type"], close["side"], close["reduceOnly"]) == ("MARKET", "SELL", "true")
+    assert live.resting.pending == {}
+
+
+def test_entries_gone_while_flat_drop_the_pending_stop(tmp_path) -> None:
+    live, fake, book = pending_setup(tmp_path)
+    live.resting.place_protection(kind="STOP_LOSS", side="LONG", price="79000.00")
+    book.orders = []                                  # cancelled in the app, never filled
+    live.resting.reconcile()
+    assert live.resting.pending == {}
+    assert sent(fake, "POST", "/fapi/v1/algoOrder") == []
+
+
+def test_a_pending_stop_can_be_cancelled_and_survives_a_restart(tmp_path) -> None:
+    live, _, book = pending_setup(tmp_path)
+    live.resting.place_protection(kind="STOP_LOSS", side="LONG", price="79000.00")
+    again, _, _ = build(tmp_path, book=book)
+    again.resting.attach_pending_store(tmp_path / "pending.json")
+    assert again.resting.pending["STOP_LOSS"]["price"] == "79000.00"
+    again.resting.cancel(source="PENDING", order_id="STOP_LOSS")
+    assert again.resting.pending == {}
+    third, _, _ = build(tmp_path, book=book)
+    third.resting.attach_pending_store(tmp_path / "pending.json")
+    assert third.resting.pending == {}
+
+
+def test_the_protection_permission_accepts_only_close_all_of_our_own(tmp_path) -> None:
+    live, _, _ = build(tmp_path, armed=False)
+    base = {"algoType": "CONDITIONAL", "symbol": SYMBOL, "side": "SELL", "type": "STOP_MARKET",
+            "triggerPrice": "79000.00", "closePosition": "true", "clientAlgoId": "usbm-stoploss-1"}
+    for bad in ({**base, "closePosition": "false"}, {**base, "clientAlgoId": "web_1"},
+                {**base, "quantity": "0.01"}, {**base, "reduceOnly": "true"},
+                {**base, "type": "STOP"}):
+        with pytest.raises(TradingDisabled):
+            live.client.call_protection("new_algo_order", bad)
+    with pytest.raises(TradingDisabled):
+        live.client.call_protection("new_order", {**base, "type": "MARKET"})
+    live.client.call_protection("new_algo_order", base)
 
 
 # ------------------------------------------------------------------ routes

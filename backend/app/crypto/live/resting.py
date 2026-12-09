@@ -23,6 +23,18 @@ the only write that does not need the arm session: it can only cancel, only orde
 id carries this terminal's prefix, and only while the symbol is flat (`rest.call_cleanup`). The
 deployment flag still has to be on.
 
+A take profit / stop loss asked for while the symbol is still flat cannot be sent: Binance
+accepts a close-all conditional only beside an open position (`-4509`, "TIF GTE can only be
+used with open positions", measured on the live account 2026-12-09), and the order API has no
+"attach to this entry" form the way the web order ticket does. So it is registered here as a
+*pending* protection, persisted beside the mirror, and placed by `reconcile` the moment a
+position on that side exists. The watch loop is woken by the user-data stream, so the gap after
+a fill is the stream's latency plus one REST round trip. The trigger is checked against the
+entries it protects rather than the current mark: a long's take profit at 46,000 is valid for an
+entry at 44,000 even with the mark at 47,500 now. That placement uses its own narrow permission
+(`rest.call_protection`, close-all only), so it does not depend on the arm session still being
+alive when the fill happens.
+
 Fills of a resting order happen while nobody is pressing anything, so `reconcile` notices an
 order this terminal was tracking leave the open lists, reads what it did, and writes the same
 `LIVE_ORDER_INTENT`/`LIVE_ORDER_RESULT` pair a market order leaves. The chart markers and the
@@ -32,8 +44,11 @@ Binance's own connector (`binance-connector-python`, derivatives_trading_usds_fu
 """
 from __future__ import annotations
 
+import json
+import os
 import threading
 import time
+from pathlib import Path
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
@@ -52,6 +67,8 @@ STOP_LOSS = "STOP_LOSS"
 OTHER = "OTHER"
 SOURCE_ORDER = "ORDER"
 SOURCE_ALGO = "ALGO"
+#: A take profit / stop loss registered while flat, waiting for its entry to fill.
+SOURCE_PENDING = "PENDING"
 MAX_RESTING_ENTRIES = 10
 ALGO_TYPE = {TAKE_PROFIT: "TAKE_PROFIT_MARKET", STOP_LOSS: "STOP_MARKET"}
 KIND_OF_ALGO = {value: key for key, value in ALGO_TYPE.items()}
@@ -126,7 +143,118 @@ class LiveResting:
         #: Whether the position was open at the last reconcile; None until the first one.
         self.was_open: bool | None = None
         self.last_cleanup: dict[str, Any] | None = None
+        #: kind -> {"kind", "side", "price", "registered_ms", "last_error"}. Survives a restart
+        #: through `pending_path`; empty and unsaved until a store is attached.
+        self.pending: dict[str, dict[str, Any]] = {}
+        self.pending_path: Path | None = None
         self._lock = threading.RLock()
+
+    # ------------------------------------------------------------------ pending store
+
+    def attach_pending_store(self, path: Path) -> None:
+        """Load what a previous process registered. A file that cannot be read is reported
+        and left in place rather than overwritten, so nothing registered is silently lost."""
+        with self._lock:
+            self.pending_path = path
+            if not path.exists():
+                return
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                items = data.get("pending") if isinstance(data, dict) else None
+                if data.get("symbol") != self.symbol or not isinstance(items, dict):
+                    raise ValueError("pending store does not match this symbol")
+                self.pending = {kind: dict(item) for kind, item in items.items()
+                                if kind in ALGO_TYPE and isinstance(item, dict)}
+            except (OSError, ValueError, AttributeError) as exc:
+                self._record(LiveEvent.RECONCILE, reason="PENDING_STORE_UNREADABLE",
+                             error=type(exc).__name__)
+
+    def _save_pending(self) -> None:
+        if self.pending_path is None:
+            return
+        self.pending_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.pending_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"symbol": self.symbol, "pending": self.pending},
+                                  ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, self.pending_path)
+
+    def pending_rows(self) -> list[dict[str, Any]]:
+        return [{"source": SOURCE_PENDING, "id": kind, "client_id": None, "ours": True,
+                 "kind": kind, "type": ALGO_TYPE[kind], "side": item["side"],
+                 "order_side": "SELL" if item["side"] == LONG else "BUY",
+                 "price": _dec(item["price"]), "qty": None, "executed_qty": None,
+                 "status": "PENDING", "close_position": True, "pending": True,
+                 "last_error": item.get("last_error"), "created_ms": item.get("registered_ms")}
+                for kind, item in sorted(self.pending.items())]
+
+    def _drop_pending(self, kind: str, reason: str) -> None:
+        item = self.pending.pop(kind, None)
+        if item is None:
+            return
+        self._save_pending()
+        self._record(LiveEvent.RECONCILE, reason=f"PENDING_DROPPED_{reason}", kind=kind,
+                     side=item.get("side"), trigger_price=item.get("price"))
+
+    def _sync_pending(self, rows: list[dict[str, Any]], position: Any) -> None:
+        """Place what is pending once its position exists; forget it once nothing is left that
+        could fill it. Failures stay pending and are retried on the next pass."""
+        for kind, item in list(self.pending.items()):
+            side = item["side"]
+            if position.is_flat:
+                if not any(row["ours"] and row["kind"] == LIMIT and row["side"] == side
+                           for row in rows):
+                    self._drop_pending(kind, "ENTRIES_GONE")
+                continue
+            if position.side != side:
+                self._drop_pending(kind, "SIDE_CHANGED")
+                continue
+            if any(row["ours"] and row["source"] == SOURCE_ALGO and row["kind"] == kind
+                   for row in rows):
+                # One placed by hand after the fill wins; the pending one would replace it.
+                self._drop_pending(kind, "ALREADY_PLACED")
+                continue
+            try:
+                self._activate(kind, item, position)
+            except Exception as exc:  # noqa: BLE001 - kept pending, shown on screen, retried
+                message = getattr(exc, "message", None) or str(exc) or type(exc).__name__
+                if item.get("last_error") != message:
+                    item["last_error"] = message
+                    self._save_pending()
+                    self._record(LiveEvent.ORDER_REFUSED, stage="PENDING_ACTIVATE", kind=kind,
+                                 code=str(getattr(exc, "code", None) or type(exc).__name__),
+                                 message=message)
+
+    def _activate(self, kind: str, item: dict[str, Any], position: Any) -> None:
+        side = item["side"]
+        trigger = _dec(item["price"])
+        assert trigger is not None
+        router = self.adapter.router
+        mark = position.mark_price
+        if mark is not None and protection_hit(kind, side, trigger, mark):
+            # The mark is already past the trigger: Binance would refuse a conditional that
+            # fires at once, and leaving the position unprotected is the worse outcome. Close
+            # it the way the trigger would have, through the close-only permission.
+            plan = self.adapter.plan_order("", "CLOSE")
+            response = router.submit_close_only(plan)
+            self.pending.pop(kind, None)
+            self._save_pending()
+            self._record(LiveEvent.RECONCILE, reason="PENDING_TRIGGER_ALREADY_HIT_CLOSED",
+                         kind=kind, side=side, trigger_price=trigger, mark=mark,
+                         client_order_id=plan.client_order_id, response=response)
+            return
+        client_id = _client_id(kind)
+        params = {"algoType": "CONDITIONAL", "symbol": self.symbol,
+                  "side": "SELL" if side == LONG else "BUY", "type": ALGO_TYPE[kind],
+                  "triggerPrice": format(trigger, "f"), "workingType": "MARK_PRICE",
+                  "closePosition": "true", "clientAlgoId": client_id,
+                  "recvWindow": self.adapter.config.recv_window_ms}
+        self._record(LiveEvent.ORDER_INTENT, stage="PENDING_ACTIVATE", kind=kind, side=side,
+                     trigger_price=trigger, client_order_id=client_id)
+        response = router.place_pending_protection(params, side=side)
+        self.tracked[client_id] = normalise_algo({**(response if isinstance(response, dict) else {}),
+                                                  "symbol": self.symbol})
+        self.pending.pop(kind, None)
+        self._save_pending()
 
     # ------------------------------------------------------------------ plumbing
 
@@ -174,7 +302,7 @@ class LiveResting:
     # ------------------------------------------------------------------ reads
 
     def view(self) -> dict[str, Any]:
-        rows = self.reconcile()
+        rows = self.reconcile() + self.pending_rows()
         return {"symbol": self.symbol, "orders": rows,
                 "ours": sum(1 for row in rows if row["ours"]),
                 "others": sum(1 for row in rows if not row["ours"]),
@@ -197,8 +325,13 @@ class LiveResting:
                         self._record(LiveEvent.RECONCILE, reason="RESTING_OUTCOME_UNREAD",
                                      client_order_id=client_id, error=type(exc).__name__)
             self.tracked.update(seen)
-            if self.was_open and not open_now and seen:
+            if self.was_open and not open_now and (seen or self.pending):
                 rows = self._cleanup(rows, position)
+            if self.pending:
+                before = dict(self.pending)
+                self._sync_pending(rows, position)
+                if open_now and self.pending != before:
+                    rows = self.open_rows()  # show what was just placed on this read
             self.was_open = open_now
             return rows
 
@@ -251,6 +384,8 @@ class LiveResting:
             except Exception as exc:  # noqa: BLE001 - reported on screen, never swallowed
                 failed.append({"client_id": row["client_id"],
                                "error": getattr(exc, "message", None) or type(exc).__name__})
+        for kind in list(self.pending):
+            self._drop_pending(kind, "POSITION_CLOSED")
         self.last_cleanup = {"at_ms": int(time.time() * 1000), "cancelled": cancelled,
                              "failed": failed}
         self._record(LiveEvent.RECONCILE, reason="RESTING_CLEANUP_POSITION_CLOSED",
@@ -355,14 +490,18 @@ class LiveResting:
             position, filters, mark = state.position, state.filters, state.mark.mark_price
             rows = self.open_rows()
             mine = [row for row in rows if row["ours"]]
+            entries = [row["price"] for row in mine
+                       if row["kind"] == LIMIT and row["side"] == side and row["price"] is not None]
             if position.is_flat:
-                if not any(row["kind"] == LIMIT and row["side"] == side for row in mine):
+                if not entries:
                     self._refuse("NOTHING_TO_PROTECT",
                                  f"{side} 포지션도, {side} 지정가 진입도 없어 걸 대상이 없습니다.")
             elif position.side != side:
                 self._refuse("SIDE_CONFLICT", f"지금 포지션은 {position.side}입니다.")
             if trigger <= 0 or (trigger % filters.price_tick) != 0:
                 self._refuse("PRICE_OFF_GRID", f"가격은 {filters.price_tick} 단위여야 합니다.")
+            if position.is_flat:
+                return self._register_pending(kind, side, trigger, entries)
             if protection_hit(kind, side, trigger, mark):
                 name = "익절" if kind == TAKE_PROFIT else "손절"
                 self._refuse("WOULD_TRIGGER_NOW",
@@ -391,10 +530,46 @@ class LiveResting:
                                            "error": getattr(exc, "message", str(exc))})
             return {"response": response, "replaced": replaced, "replace_failed": replace_failed}
 
+    def _register_pending(self, kind: str, side: str, trigger: Decimal,
+                          entries: list[Decimal]) -> dict[str, Any]:
+        """Flat, with entries resting on `side`: remember the trigger and place it on the fill.
+
+        Checked against the entries rather than the mark, because the mark is not where the
+        position will be opened. A long's stop must sit below every entry and its take profit
+        above every entry, or the first fill would trigger it at once."""
+        name = "익절" if kind == TAKE_PROFIT else "손절"
+        low, high = min(entries), max(entries)
+        below = (side == LONG) == (kind == STOP_LOSS)
+        if below and trigger >= low:
+            self._refuse("PENDING_TRIGGER_CROSSES_ENTRY",
+                         f"{name} {trigger}은 지정가 진입 {low}보다 낮아야 합니다.")
+        if not below and trigger <= high:
+            self._refuse("PENDING_TRIGGER_CROSSES_ENTRY",
+                         f"{name} {trigger}은 지정가 진입 {high}보다 높아야 합니다.")
+        self._gate(kind=kind, pending=True)
+        replaced = self.pending.get(kind)
+        item = {"kind": kind, "side": side, "price": format(trigger, "f"),
+                "registered_ms": int(time.time() * 1000), "last_error": None}
+        self.pending[kind] = item
+        self._save_pending()
+        self._record(LiveEvent.ORDER_INTENT, stage="PENDING_REGISTERED", kind=kind, side=side,
+                     trigger_price=trigger, replaces=replaced["price"] if replaced else None)
+        return {"pending": next(row for row in self.pending_rows() if row["id"] == kind),
+                "replaced": [replaced["price"]] if replaced else [], "replace_failed": []}
+
     def cancel(self, *, source: str, order_id: str, symbol: str | None = None) -> dict[str, Any]:
         with self._lock:
             if symbol not in (None, "") and str(symbol).upper() != self.symbol:
                 self._refuse("SYMBOL_MISMATCH", "취소 요청의 심볼이 이 화면의 심볼과 다릅니다.")
+            if source == SOURCE_PENDING:
+                row = next((row for row in self.pending_rows() if row["id"] == str(order_id)), None)
+                if row is None:
+                    self._refuse("UNKNOWN_ORDER", "이미 걸렸거나 취소된 대기 주문입니다. 목록을 새로고침하세요.")
+                self._gate(kind=order_id, pending=True)
+                self.pending.pop(str(order_id), None)
+                self._save_pending()
+                self._record(LiveEvent.RECONCILE, reason="PENDING_CANCELLED", kind=order_id)
+                return {"cancelled": row, "response": None}
             row = next((row for row in self.open_rows()
                         if row["source"] == source and row["id"] == str(order_id)), None)
             if row is None:
@@ -429,4 +604,5 @@ class LiveResting:
 
 
 __all__ = ["LiveResting", "LIMIT", "TAKE_PROFIT", "STOP_LOSS", "SOURCE_ORDER", "SOURCE_ALGO",
+           "SOURCE_PENDING",
            "normalise_order", "normalise_algo", "protection_hit", "ours"]

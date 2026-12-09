@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { RestingOrdersPanel } from "@/components/crypto-resting-orders";
 import {
-  limitProblem, liveRestingRows, paperRestingRows, protectedSide, restingOverlays, triggerProblem,
+  limitProblem, liveRestingRows, paperRestingRows, pendingTriggerProblem, protectedSide,
+  restingOverlays, triggerProblem,
 } from "@/lib/crypto-resting";
 import type { RestingRow } from "@/lib/crypto-resting";
 
@@ -140,6 +141,59 @@ describe("resting orders panel", () => {
       rows: [entry("a", 62000, "LONG")] });
     expect((screen.getByTestId("resting-cancel") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("활성화하세요")).toBeTruthy();
+  });
+});
+
+describe("LIVE stop loss / take profit before the entry fills", () => {
+  it("is checked against the entries, not the mark", () => {
+    expect(pendingTriggerProblem("STOP_LOSS", "LONG", 42200, [44000, 43000])).toBeNull();
+    expect(pendingTriggerProblem("STOP_LOSS", "LONG", 43500, [44000, 43000])).toMatch(/43,000보다 낮아야/);
+    expect(pendingTriggerProblem("TAKE_PROFIT", "LONG", 46000, [44000])).toBeNull();
+    expect(pendingTriggerProblem("TAKE_PROFIT", "LONG", 44000, [44000])).toMatch(/44,000보다 높아야/);
+    expect(pendingTriggerProblem("STOP_LOSS", "SHORT", 50000, [48000])).toBeNull();
+  });
+
+  it("a long's take profit below the current mark is fine when it is above the entry", () => {
+    const onSubmit = vi.fn();
+    panel({ mode: "LIVE", onSubmit, mark: 47500, bid: 47499.9, ask: 47500.1, tick: 0.1 });
+    fireEvent.change(screen.getByTestId("resting-limit-price"), { target: { value: "44000" } });
+    fireEvent.change(screen.getByTestId("resting-limit-qty"), { target: { value: "0.037" } });
+    fireEvent.change(screen.getByTestId("resting-tp-price"), { target: { value: "46000" } });
+    fireEvent.change(screen.getByTestId("resting-sl-price"), { target: { value: "42200" } });
+    expect(screen.getByTestId("resting-submit")).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId("resting-submit"));
+    expect(onSubmit).toHaveBeenCalledWith([
+      { kind: "LIMIT", side: "LONG", price: "44000", qty: "0.037" },
+      { kind: "TAKE_PROFIT", side: "LONG", price: "46000" },
+      { kind: "STOP_LOSS", side: "LONG", price: "42200" },
+    ]);
+  });
+
+  it("PAPER keeps the mark rule", () => {
+    panel({ mode: "PAPER", mark: 47500, bid: 47499.9, ask: 47500.1 });
+    fireEvent.change(screen.getByTestId("resting-limit-price"), { target: { value: "44000" } });
+    fireEvent.change(screen.getByTestId("resting-limit-qty"), { target: { value: "0.037" } });
+    fireEvent.change(screen.getByTestId("resting-tp-price"), { target: { value: "46000" } });
+    expect(screen.getByTestId("resting-submit")).toBeDisabled();
+  });
+
+  it("a waiting stop shows as waiting, with its retry error, and can be cancelled", () => {
+    const rows = liveRestingRows({
+      symbol: "BTCUSDT", ours: 1, others: 0, last_cleanup: null, read_at_ms: 0,
+      orders: [
+        { source: "ORDER", id: "1", client_id: "usbm-limit-1", ours: true, kind: "LIMIT", type: "LIMIT",
+          side: "LONG", order_side: "BUY", price: "44000.00", qty: "0.037", status: "NEW", close_position: false },
+        { source: "PENDING", id: "STOP_LOSS", client_id: null, ours: true, kind: "STOP_LOSS",
+          type: "STOP_MARKET", side: "LONG", order_side: "SELL", price: "42200.0", qty: null,
+          status: "PENDING", close_position: true, pending: true, last_error: "Internal error" },
+      ],
+    });
+    expect(restingOverlays(rows).map(line => line.label)).toEqual(["예약 롱 0.037", "손절(대기)"]);
+    const { onCancel } = panel({ mode: "LIVE", rows });
+    expect(screen.getByTestId("resting-pending-note").textContent).toMatch(/체결되면 걸림/);
+    expect(screen.getByTestId("resting-pending-error").textContent).toMatch(/Internal error/);
+    fireEvent.click(screen.getAllByTestId("resting-cancel")[1]);
+    expect(onCancel).toHaveBeenCalledWith(expect.objectContaining({ source: "PENDING", id: "STOP_LOSS" }));
   });
 });
 

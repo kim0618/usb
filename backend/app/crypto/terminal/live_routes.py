@@ -20,6 +20,7 @@ Three properties hold for every route below:
 """
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -204,6 +205,9 @@ class LiveRuntime:
         #: Reconciles every symbol that has resting orders of this terminal's, so a take profit
         #: that fires with no screen open still cancels what the finished plan left behind.
         self._resting_stop = threading.Event()
+        #: Set by the user-data stream so a fill is reconciled at once rather than on the next
+        #: tick: a pending stop loss is placed by that reconcile.
+        self._resting_wake = threading.Event()
         self._resting_thread: threading.Thread | None = None
 
     def stream_enabled(self) -> bool:
@@ -264,10 +268,14 @@ class LiveRuntime:
         self._resting_stop.clear()
 
         def loop() -> None:
-            while not self._resting_stop.wait(interval_s):
+            while not self._resting_stop.is_set():
+                self._resting_wake.wait(interval_s)
+                self._resting_wake.clear()
+                if self._resting_stop.is_set():
+                    break
                 for entry in list(self.symbols.values()):
                     resting = getattr(entry.adapter, "resting", None)
-                    if resting is None or not resting.tracked:
+                    if resting is None or not (resting.tracked or resting.pending):
                         continue
                     try:
                         resting.reconcile()
@@ -360,6 +368,7 @@ class LiveRuntime:
         """Mark every built adapter. Called from the stream thread; marks only, never reads."""
         for entry in list(self.symbols.values()):
             entry.adapter.on_stream_change(event)
+        self._resting_wake.set()
 
     def _capability_path(self, symbol: str) -> Path:
         """The default symbol keeps the original filename, every other symbol gets its own.
@@ -372,6 +381,10 @@ class LiveRuntime:
         if symbol == self._default_symbol():
             return self.root / "leverage_capability.json"
         return self.root / f"leverage_capability_{symbol}.json"
+
+    def _pending_path(self, symbol: str) -> Path:
+        assert self.root is not None
+        return self.root / f"resting_pending_{symbol}.json"
 
     def _performance_path(self, symbol: str) -> Path:
         assert self.root is not None
@@ -399,6 +412,7 @@ class LiveRuntime:
         adapter = BinanceLiveAdapter(config=config, client=self.client, reader=reader,
                                      router=router, mirror=self.mirror)
         adapter.stream = self.stream
+        adapter.resting.attach_pending_store(self._pending_path(symbol))
         performance = ManualLivePerformance(
             reader=reader, path=self._performance_path(symbol),
             krw_rate=lambda: _krw_rate())
@@ -422,6 +436,7 @@ class LiveRuntime:
 
     def shutdown(self) -> None:
         self._resting_stop.set()
+        self._resting_wake.set()
         self._resting_thread = None
         if self.exit_guard is not None:
             self.exit_guard.stop()
@@ -452,6 +467,15 @@ async def _lifespan_with_live(application: Any):
                 LIVE_ROOT_ENV, "data/runtime/crypto/live")) / "exit_guard.json"
             if guard_path.exists():
                 live_runtime.build()
+            # A stop loss registered before its entry filled must still be placed after a
+            # restart, with no screen open: build those symbols and start the watch now.
+            for pending in sorted(guard_path.parent.glob("resting_pending_*.json")):
+                try:
+                    if json.loads(pending.read_text(encoding="utf-8")).get("pending"):
+                        live_runtime.build(pending.stem.removeprefix("resting_pending_"))
+                        live_runtime.start_resting_watch()
+                except Exception:  # noqa: BLE001 - startup must not fail on a bad file
+                    continue
             yield state
         finally:
             live_runtime.shutdown()

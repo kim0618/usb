@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { KIND_LABEL, limitProblem, protectedSide, triggerProblem } from "@/lib/crypto-resting";
+import { KIND_LABEL, limitProblem, pendingTriggerProblem, protectedSide, triggerProblem } from "@/lib/crypto-resting";
 import type { RestingRow, RestingSide } from "@/lib/crypto-resting";
 import type { RestingKind } from "@/lib/crypto-paper";
 
@@ -124,8 +124,14 @@ export function RestingOrdersPanel({ mode, rows, positionSide, mark, bid, ask, b
   const limitIncomplete = entering && !limitReady && limitIssue == null
     ? (price.trim() === "" ? "가격을 정하세요." : "수량을 정하세요.") : null;
   const hasTarget = positionSide != null || limitReady || restingEntry.length > 0;
-  const tpIssue = tpValue.trim() === "" ? null : triggerProblem("TAKE_PROFIT", guard, Number(tpValue), mark);
-  const slIssue = slValue.trim() === "" ? null : triggerProblem("STOP_LOSS", guard, Number(slValue), mark);
+  // LIVE and flat: the trigger waits on the server for the fill, so the entries are the line.
+  const waitsForFill = mode === "LIVE" && positionSide == null;
+  const pendingEntries = [...restingEntry, ...(limitReady && entrySide === guard ? [Number(price)] : [])];
+  const checkTrigger = (kind: "TAKE_PROFIT" | "STOP_LOSS", value: string) => value.trim() === "" ? null
+    : waitsForFill ? pendingTriggerProblem(kind, guard, Number(value), pendingEntries)
+      : triggerProblem(kind, guard, Number(value), mark);
+  const tpIssue = checkTrigger("TAKE_PROFIT", tpValue);
+  const slIssue = checkTrigger("STOP_LOSS", slValue);
   const triggersWanted = tpValue.trim() !== "" || slValue.trim() !== "";
   const triggerNoTarget = triggersWanted && !hasTarget
     ? "익절·손절은 포지션이나 예약 진입이 있어야 걸 수 있습니다." : null;
@@ -406,6 +412,13 @@ export function RestingOrdersPanel({ mode, rows, positionSide, mark, bid, ask, b
                 <span className="min-w-0 flex-1 tabular-nums">
                   {fmt(row.price)}{row.kind === "LIMIT" && row.qty != null ? ` · ${row.qty}` : ""}
                   {row.kind !== "LIMIT" && row.kind !== "OTHER" ? " · 전량" : ""}
+                  {row.pending && (
+                    <span className="ml-1 text-[11px] text-muted" data-testid="resting-pending-note">· 체결되면 걸림</span>
+                  )}
+                  {row.pending && row.lastError && (
+                    <span className="block text-[11px] text-warning" data-testid="resting-pending-error">
+                      걸기 재시도 중: {row.lastError}</span>
+                  )}
                 </span>
                 {row.ours ? (
                   <button type="button" className="shrink-0 rounded border border-line px-2 py-0.5 text-[11px] text-muted hover:text-foreground disabled:opacity-40"
