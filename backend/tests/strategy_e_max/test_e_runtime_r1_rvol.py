@@ -404,3 +404,18 @@ def test_a_repair_resolves_a_conflict_but_not_an_exhausted_history(tmp_path) -> 
     assert state["OIG"]["history_exhausted"] and state["OIG"]["oldest_session"] == "2026-09-18"
     assert state["KHC"]["last_error"] is None and store.conflicted_symbols() == set()
     assert store.unreachable_symbols() == {"OIG"}
+
+
+def test_on_result_runs_under_the_store_lock(tmp_path) -> None:
+    """2026-12-10: note_pass in the callback wrote the shared connection unlocked and collided
+    with another lane's put ("cannot start a transaction within a transaction")."""
+    import threading
+    prior = _weekdays(D - timedelta(days=1), 3)
+    store = RS.RvolStore(tmp_path / "s.sqlite3", clock=_clock(D, 9, 40))
+    lock = threading.Lock()
+    held = []
+    work = [(f"S{i}", f"S{i}", "NA") for i in range(6)]
+    lanes = [FakeLane(_history(prior)) for _ in range(3)]
+    BS.bootstrap(lanes, work, store=store, before=D, target=1, store_lock=lock,
+                 on_result=lambda result: held.append(lock.locked()))
+    assert len(held) == len(work) and all(held)

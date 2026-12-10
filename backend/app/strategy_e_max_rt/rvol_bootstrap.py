@@ -209,7 +209,11 @@ def bootstrap(lanes: Sequence[Lane], work: Sequence[tuple[str, str, str]], *, st
             with queue_lock:
                 results.append(result)
             if on_result is not None:
-                on_result(result)
+                # the callback writes to the same shared SQLite connection (note_pass): an
+                # unlocked write collided with a lane's put on 2026-12-10 ("cannot start a
+                # transaction within a transaction") and killed that worker
+                with lock:
+                    on_result(result)
 
     threads = [threading.Thread(target=worker, args=(lane,), daemon=True) for lane in lanes]
     for thread in threads:
