@@ -208,7 +208,8 @@ describe("what the resting plan makes or loses as it fills", () => {
   it("adds the entries in the order the price reaches them, stop on the whole size", () => {
     const plan = restingPlan(rows, null, null, null)!;
     expect(plan.stages.map(stage => stage.price)).toEqual([44000, 43000]);
-    expect(plan.stages[0].stopPnl).toBeCloseTo(-74, 6);
+    // The stop sits below both entries, so it only ever closes the full size.
+    expect(plan.stages[0].stopPnl).toBeNull();
     expect(plan.stages[1].qty).toBeCloseTo(0.076, 9);
     expect(plan.stages[1].stopPnl).toBeCloseTo(-113, 6);
     expect(plan.stages[1].takePnl).toBeNull();
@@ -216,15 +217,25 @@ describe("what the resting plan makes or loses as it fills", () => {
 
   it("starts from the held position when there is one, and is absent with no trigger", () => {
     const held = restingPlan([rows[0], { ...rows[2], pending: false, source: "ALGO" }], "LONG", 44000, 0.037)!;
-    expect(held.stages.map(stage => [stage.price, stage.stopPnl])).toEqual([[null, -74], [43000, -113.00000000000001]]
-      .map(([p, v]) => [p, expect.closeTo(v as number, 6)]));
+    expect(held.stages[0].stopPnl).toBeNull();
+    expect(held.stages[1].price).toBe(43000);
+    expect(held.stages[1].stopPnl).toBeCloseTo(-113, 6);
     expect(restingPlan(rows.slice(0, 2), null, null, null)).toBeNull();
+  });
+
+  it("puts the stop amount on the stage the stop closes when an entry sits past the stop", () => {
+    const held = restingPlan([rows[0], { ...rows[2], price: 43500, pending: false, source: "ALGO" }],
+      "LONG", 44000, 0.037)!;
+    expect(held.stages[0].stopPnl).toBeCloseTo(-18.5, 6);
+    expect(held.stages[1].stopPnl).toBeNull();
   });
 
   it("is shown under the list, in won", () => {
     panel({ mode: "LIVE", rows, krwPerUsdt: 1341 });
     const stages = screen.getAllByTestId("resting-plan-stage").map(el => el.textContent);
-    expect(stages[0]).toMatch(/44,000 체결.*손절 -₩99,234/);
+    expect(stages[0]).toMatch(/44,000 체결/);
+    expect(stages[0]).not.toMatch(/손절/);
+    expect(screen.getAllByTestId("resting-plan-stop")).toHaveLength(1);
     expect(stages[1]).toMatch(/43,000까지 체결.*평균 43,486.84.*손절 -₩151,533/);
   });
 });

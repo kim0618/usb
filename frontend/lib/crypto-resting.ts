@@ -130,7 +130,8 @@ export type RestingPlan = {
 /** What the resting plan makes or loses as it fills, stage by stage: the held position (if
  *  any), then each of this terminal's entries in the order the price reaches them (a long's
  *  highest bid first). The stop and take profit are close-all, so each stage's amount is the
- *  whole quantity at that point. Fees left out; a rough guide, like the ticket's own summary. */
+ *  whole quantity at that point; the stop amount appears only on the stage the stop can
+ *  actually close. Fees left out; a rough guide, like the ticket's own summary. */
 export function restingPlan(rows: readonly RestingRow[], positionSide: RestingSide | null,
                             entry: number | null, positionQty: number | null): RestingPlan | null {
   const side = positionSide ?? protectedSide(null, rows, "LONG");
@@ -160,6 +161,16 @@ export function restingPlan(rows: readonly RestingRow[], positionSide: RestingSi
     const avg = cost / qty;
     stages.push({ price: row.price, qty, avg, stopPnl: pnl(stop, avg, qty), takePnl: pnl(take, avg, qty) });
   }
+  // The stop is only reached after every entry between here and it has filled, so a stage's
+  // stop amount is real only for the last stage before the stop. An entry past the stop never
+  // fills (the stop closes everything first), so its stage has no stop amount either.
+  const beforeStop = (price: number) => stop != null && (side === "LONG" ? price > stop : price < stop);
+  stages.forEach((stage, index) => {
+    const next = stages[index + 1];
+    if ((stage.price != null && !beforeStop(stage.price)) || (next?.price != null && beforeStop(next.price))) {
+      stage.stopPnl = null;
+    }
+  });
   return stages.length ? { side, stop, take, stages } : null;
 }
 
