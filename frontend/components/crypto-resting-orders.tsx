@@ -103,12 +103,21 @@ export function RestingOrdersPanel({ mode, rows, positionSide, mark, bid, ask, b
 
   const entrySide: RestingSide = positionSide ?? side;
   const entering = price.trim() !== "" || qty.trim() !== "";
-  // What the triggers protect: the position; else the entry being typed; else what rests.
-  const guard: RestingSide = positionSide ?? (entering ? entrySide : protectedSide(null, rows, side));
+
+  // ---- the limit entry: its own press ----
+  const limitIssue = price.trim() === "" ? null : limitProblem(entrySide, Number(price), bid, ask);
+  const limitReady = price.trim() !== "" && qty.trim() !== "" && Number(qty) > 0 && limitIssue == null;
+  const limitIncomplete = entering && !limitReady && limitIssue == null
+    ? (price.trim() === "" ? "가격을 정하세요." : "수량을 정하세요.") : null;
+  const limitOrder: RestingOrder | null = limitReady
+    ? { kind: "LIMIT", side: entrySide, price: price.trim(), qty: qty.trim() } : null;
+
+  // ---- take profit / stop loss: a separate press, on what is already held or resting ----
+  // What the triggers protect: the position; else the resting entries; else the side picked.
+  const guard: RestingSide = positionSide ?? protectedSide(null, rows, side);
   const restingEntry = rows.filter(row => row.kind === "LIMIT" && row.ours && row.side === guard)
     .map(row => row.price).filter((value): value is number => value != null);
-  const typedEntry = Number(price) > 0 ? Number(price) : null;
-  const triggerBase = entry ?? typedEntry ?? (restingEntry.length
+  const triggerBase = entry ?? (restingEntry.length
     ? (guard === "LONG" ? Math.min(...restingEntry) : Math.max(...restingEntry)) : null);
 
   const triggerPrice = (kind: "TAKE_PROFIT" | "STOP_LOSS", pct: number) => {
@@ -119,46 +128,48 @@ export function RestingOrdersPanel({ mode, rows, positionSide, mark, bid, ask, b
   const tpValue = tpPick != null ? triggerPrice("TAKE_PROFIT", tpPick) : takeProfit;
   const slValue = slPick != null ? triggerPrice("STOP_LOSS", slPick) : stopLoss;
 
-  const limitIssue = price.trim() === "" ? null : limitProblem(entrySide, Number(price), bid, ask);
-  const limitReady = price.trim() !== "" && qty.trim() !== "" && Number(qty) > 0 && limitIssue == null;
-  const limitIncomplete = entering && !limitReady && limitIssue == null
-    ? (price.trim() === "" ? "가격을 정하세요." : "수량을 정하세요.") : null;
-  const hasTarget = positionSide != null || limitReady || restingEntry.length > 0;
+  const hasTarget = positionSide != null || restingEntry.length > 0;
   // LIVE and flat: the trigger waits on the server for the fill, so the entries are the line.
   const waitsForFill = mode === "LIVE" && positionSide == null;
-  const pendingEntries = [...restingEntry, ...(limitReady && entrySide === guard ? [Number(price)] : [])];
   const checkTrigger = (kind: "TAKE_PROFIT" | "STOP_LOSS", value: string) => value.trim() === "" ? null
-    : waitsForFill ? pendingTriggerProblem(kind, guard, Number(value), pendingEntries)
+    : waitsForFill ? pendingTriggerProblem(kind, guard, Number(value), restingEntry)
       : triggerProblem(kind, guard, Number(value), mark);
   const tpIssue = checkTrigger("TAKE_PROFIT", tpValue);
   const slIssue = checkTrigger("STOP_LOSS", slValue);
   const triggersWanted = tpValue.trim() !== "" || slValue.trim() !== "";
   const triggerNoTarget = triggersWanted && !hasTarget
-    ? "익절·손절은 포지션이나 예약 진입이 있어야 걸 수 있습니다." : null;
+    ? "익절·손절은 포지션이나 걸려 있는 지정가 진입이 있어야 걸 수 있습니다. 지정가 주문부터 넣으세요." : null;
   const locked = busy || Boolean(disabled);
 
-  const orders: RestingOrder[] = [];
-  if (limitReady) orders.push({ kind: "LIMIT", side: entrySide, price: price.trim(), qty: qty.trim() });
-  if (tpValue.trim() !== "") orders.push({ kind: "TAKE_PROFIT", side: guard, price: tpValue.trim() });
-  if (slValue.trim() !== "") orders.push({ kind: "STOP_LOSS", side: guard, price: slValue.trim() });
+  const triggerOrders: RestingOrder[] = [];
+  if (tpValue.trim() !== "") triggerOrders.push({ kind: "TAKE_PROFIT", side: guard, price: tpValue.trim() });
+  if (slValue.trim() !== "") triggerOrders.push({ kind: "STOP_LOSS", side: guard, price: slValue.trim() });
+  const triggersReady = triggerOrders.length > 0 && tpIssue == null && slIssue == null && triggerNoTarget == null;
+  // A new trigger of a kind this terminal already placed replaces it (the server swaps them).
+  const replaces = (kind: RestingKind) => rows.some(row => row.kind === kind && row.ours && row.side === guard);
+  const triggerLabel = triggerOrders.length === 0 ? "익절·손절 걸기" : triggerOrders.map(order =>
+    `${KIND_LABEL[order.kind]} ${replaces(order.kind) ? "바꾸기" : "걸기"}`).join(" · ");
 
-  // What the press commits, in the operator's units. Rough on purpose: margin is size over
+  // What a press commits, in the operator's units. Rough on purpose: margin is size over
   // leverage and the amounts leave fees out; the server's own check is what decides.
   const usd = (value: number) => `${fmt(value, 2)} USDT`;
   const krw = (value: number) => krwPerUsdt ? `₩${Math.round(value * krwPerUsdt).toLocaleString("en-US")}` : null;
-  const plan = restingPlan(rows, positionSide, entry, positionQty);
   const signed = (value: number) => (value >= 0 ? "+" : "-") + (krw(Math.abs(value)) ?? usd(Math.abs(value)));
+  const plan = restingPlan(rows, positionSide, entry, positionQty);
   const entryNotional = limitReady ? Number(price) * Number(qty) : null;
   const entryMargin = entryNotional != null && leverage ? entryNotional / leverage : null;
-  const pnlQty = Number(qty) > 0 ? Number(qty) : positionQty;
-  const pnlAt = (target: string) => {
-    if (triggerBase == null || !pnlQty || !(Number(target) > 0)) return null;
-    return (Number(target) - triggerBase) * pnlQty * (guard === "LONG" ? 1 : -1);
-  };
-  const tpPnl = tpValue.trim() !== "" ? pnlAt(tpValue) : null;
-  const slPnl = slValue.trim() !== "" ? pnlAt(slValue) : null;
-  const ready = orders.length > 0 && !(entering && !limitReady) && tpIssue == null && slIssue == null
-    && triggerNoTarget == null;
+  // The typed entry against the stop already registered: the loss if everything fills and stops.
+  const withEntry = limitReady ? restingPlan([...rows, { id: "typed", kind: "LIMIT", side: entrySide,
+    price: Number(price), qty: Number(qty), ours: true }], positionSide, entry, positionQty) : null;
+  const withEntryStop = withEntry && withEntry.side === entrySide
+    ? withEntry.stages[withEntry.stages.length - 1]?.stopPnl ?? null : null;
+  // The typed triggers in place of the registered ones, stage by stage.
+  const preview = triggersWanted && hasTarget ? restingPlan([
+    ...rows.filter(row => !((row.kind === "TAKE_PROFIT" && tpValue.trim() !== "")
+      || (row.kind === "STOP_LOSS" && slValue.trim() !== ""))),
+    ...triggerOrders.map((order): RestingRow => ({ id: `typed-${order.kind}`, kind: order.kind,
+      side: order.side, price: Number(order.price), qty: null, ours: true })),
+  ], positionSide, entry, positionQty) : null;
 
   // Entry: a long rests below the market and a short above it, so the offsets go that way and
   // "현재가" is the best price that still rests (bid for a long, ask for a short).
@@ -182,16 +193,22 @@ export function RestingOrdersPanel({ mode, rows, positionSide, mark, bid, ask, b
     }
   };
 
-  const submit = () => {
-    if (!ready || locked) return;
+  const send = (orders: RestingOrder[]) => {
     if (onSubmit) onSubmit(orders); else orders.forEach(order => onPlace(order));
+  };
+  const submitEntry = () => {
+    if (!limitOrder || locked) return;
+    send([limitOrder]);
     setPrice(""); setEntryPct("");
+  };
+  const submitTriggers = () => {
+    if (!triggersReady || locked) return;
+    send(triggerOrders);
     setTakeProfit(""); setTpPct(""); setTpPick(null);
     setStopLoss(""); setSlPct(""); setSlPick(null);
   };
 
   const input = "h-9 w-full min-w-0 rounded-md border border-line bg-transparent px-2.5 text-sm tabular-nums text-foreground placeholder:text-muted disabled:opacity-40";
-  const summary = orders.map(order => order.kind === "LIMIT" ? "지정가" : KIND_LABEL[order.kind]).join(" + ");
 
   return (
     <section className="panel p-4" aria-label="예약 주문" data-testid={`resting-panel-${mode.toLowerCase()}`}>
@@ -200,7 +217,7 @@ export function RestingOrdersPanel({ mode, rows, positionSide, mark, bid, ask, b
         <span className="text-[10px] text-muted">{mode === "PAPER" ? "PAPER 연습" : "Binance 실주문"}</span>
       </div>
 
-      <form onSubmit={event => { event.preventDefault(); submit(); }}>
+      <form onSubmit={event => { event.preventDefault(); submitEntry(); }}>
       {/* Every row: a fixed label column on the left, and on the right either one full-width
           input or a five-cell button grid, so the buttons line up from row to row. */}
       <div className="mt-3 space-y-2">
@@ -295,11 +312,48 @@ export function RestingOrdersPanel({ mode, rows, positionSide, mark, bid, ask, b
         </Row>
       </div>
 
-      {/* Take profit / stop loss: optional, sent with the entry when filled in */}
-      <div className="mt-3 space-y-2 border-t border-line pt-3">
+      {entryNotional != null && (
+        <div className="mt-3 rounded-lg border border-line px-3 py-2" data-testid="resting-summary">
+          <div className="flex items-baseline justify-between gap-2" data-testid="resting-cost">
+            <span className="text-[11px] text-muted">내가 거는 금액{leverage ? ` (${leverage}x)` : ""}</span>
+            <span className="text-right">
+              <span className="text-base font-bold tabular-nums text-foreground">
+                {krw(entryMargin ?? entryNotional) ?? usd(entryMargin ?? entryNotional)}</span>
+              {krwPerUsdt ? <span className="ml-1 text-[11px] tabular-nums text-muted">
+                {usd(entryMargin ?? entryNotional)}</span> : null}
+            </span>
+          </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-[11px] text-muted">주문 규모</span>
+            <span className="text-xs font-semibold tabular-nums text-foreground">
+              {krw(entryNotional) ?? usd(entryNotional)}
+              {krwPerUsdt ? <span className="ml-1 text-[11px] font-normal text-muted">{usd(entryNotional)}</span> : null}
+            </span>
+          </div>
+          {withEntryStop != null && withEntry?.stop != null && (
+            <div className="mt-1 flex items-baseline justify-between gap-2" data-testid="resting-entry-stop">
+              <span className="text-[11px] text-muted">다 체결 후 손절 {fmt(withEntry.stop)} 시</span>
+              <span className={`text-sm font-bold tabular-nums ${withEntryStop >= 0 ? "text-success" : "text-danger"}`}>
+                {signed(withEntryStop)}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      <button type="submit" disabled={locked || !limitOrder} data-testid="resting-submit"
+        className="mt-3 h-10 w-full rounded-md border border-danger bg-danger text-sm font-bold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40">
+        지정가 주문
+      </button>
+      </form>
+
+      {/* Take profit / stop loss: their own press, on the position or the resting entries */}
+      <form className="mt-4 border-t border-line pt-3" data-testid="resting-trigger-form"
+        onSubmit={event => { event.preventDefault(); submitTriggers(); }}>
+      <div className="space-y-2">
+        <p className="text-xs font-bold">익절·손절</p>
         <p className="text-[11px] text-muted">
-          익절·손절 <span className="text-[10px]">(선택 · 비우면 안 걸림 · {guard === "LONG" ? "롱" : "숏"} 전량
-          {triggerBase != null ? ` · ${fmt(triggerBase, 4)} 기준 %` : ""})</span>
+          {hasTarget ? `${guard === "LONG" ? "롱" : "숏"} 전량${triggerBase != null ? ` · ${fmt(triggerBase, 4)} 기준 %` : ""}`
+            : "지정가 주문을 넣거나 포지션이 생기면 걸 수 있습니다."}
         </p>
         {([["TAKE_PROFIT", tpValue, setTakeProfit, tpIssue, tpPct, setTpPct, setTpPick],
            ["STOP_LOSS", slValue, setStopLoss, slIssue, slPct, setSlPct, setSlPick]] as const).map(
@@ -346,48 +400,36 @@ export function RestingOrdersPanel({ mode, rows, positionSide, mark, bid, ask, b
         {triggerNoTarget && <p className="text-[11px] text-warning">{triggerNoTarget}</p>}
       </div>
 
-      {(entryNotional != null || tpPnl != null || slPnl != null) && (
-        <div className="mt-3 rounded-lg border border-line px-3 py-2" data-testid="resting-summary">
-          {entryNotional != null && (
-            <>
-              <div className="flex items-baseline justify-between gap-2" data-testid="resting-cost">
-                <span className="text-[11px] text-muted">내가 거는 금액{leverage ? ` (${leverage}x)` : ""}</span>
-                <span className="text-right">
-                  <span className="text-base font-bold tabular-nums text-foreground">
-                    {krw(entryMargin ?? entryNotional) ?? usd(entryMargin ?? entryNotional)}</span>
-                  {krwPerUsdt ? <span className="ml-1 text-[11px] tabular-nums text-muted">
-                    {usd(entryMargin ?? entryNotional)}</span> : null}
-                </span>
-              </div>
-              <div className="mt-1 flex items-baseline justify-between gap-2">
-                <span className="text-[11px] text-muted">주문 규모</span>
-                <span className="text-xs font-semibold tabular-nums text-foreground">
-                  {krw(entryNotional) ?? usd(entryNotional)}
-                  {krwPerUsdt ? <span className="ml-1 text-[11px] font-normal text-muted">{usd(entryNotional)}</span> : null}
-                </span>
-              </div>
-            </>
-          )}
-          {([["tp", "익절 시", tpPnl], ["sl", "손절 시", slPnl]] as const).map(([tag, label, pnl]) => pnl == null ? null : (
-            <div key={tag} className="mt-1 flex items-baseline justify-between gap-2" data-testid={`resting-${tag}-pnl`}>
-              <span className="text-[11px] text-muted">{label}</span>
-              <span className="whitespace-nowrap text-right">
-                <span className={`text-sm font-bold tabular-nums ${pnl >= 0 ? "text-success" : "text-danger"}`}>
-                  {(pnl >= 0 ? "+" : "-") + (krw(Math.abs(pnl)) ?? usd(Math.abs(pnl)))}</span>
-                {krwPerUsdt ? <span className="ml-1 text-[11px] tabular-nums text-muted">
-                  {(pnl >= 0 ? "+" : "-") + usd(Math.abs(pnl))}</span> : null}
+      {preview && preview.stages.some(stage => stage.stopPnl != null || stage.takePnl != null) && (
+        <div className="mt-3 rounded-lg border border-line px-3 py-2" data-testid="resting-trigger-preview">
+          <p className="text-[11px] text-muted">걸면 · 전량 기준</p>
+          {preview.stages.map((stage, index) => (
+            <div key={index} className="mt-1 flex items-baseline justify-between gap-2 text-xs"
+              data-testid="resting-preview-stage">
+              <span className="min-w-0 text-muted">
+                {stage.price == null ? "지금 보유" : index === 0 ? `${fmt(stage.price)} 체결`
+                  : `${fmt(stage.price)}까지 체결`}
+                <span className="ml-1 tabular-nums">· {fmt(stage.qty, 3)}</span>
+              </span>
+              <span className="shrink-0 whitespace-nowrap text-right tabular-nums">
+                {stage.takePnl != null && (
+                  <span className={`font-bold ${stage.takePnl >= 0 ? "text-success" : "text-danger"}`}
+                    data-testid="resting-preview-take">익절 {signed(stage.takePnl)}</span>
+                )}
+                {stage.stopPnl != null && (
+                  <span className={`ml-2 font-bold ${stage.stopPnl >= 0 ? "text-success" : "text-danger"}`}
+                    data-testid="resting-preview-stop">손절 {signed(stage.stopPnl)}</span>
+                )}
               </span>
             </div>
           ))}
-          {(tpPnl != null || slPnl != null) && (
-            <p className="mt-1 text-right text-[10px] text-muted">수수료 제외 · 대략</p>
-          )}
+          <p className="mt-1 text-right text-[10px] text-muted">수수료 제외 · 대략</p>
         </div>
       )}
 
-      <button type="submit" disabled={locked || !ready} data-testid="resting-submit"
+      <button type="submit" disabled={locked || !triggersReady} data-testid="resting-trigger-submit"
         className="mt-3 h-10 w-full rounded-md border border-danger bg-danger text-sm font-bold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40">
-        주문{ready && orders.length > 1 ? ` · ${summary}` : ""}
+        {triggerLabel}
       </button>
       </form>
 
