@@ -8,7 +8,7 @@ import {
 } from "@/components/crypto-terminal-layout";
 import {
   AccountSourceSwitch, LiveAccountCards, LiveActivateDialog, LiveAuthorityNote, LiveBlockedPanel,
-  LiveAutoExit, LiveBookStrip, LiveLeverageNotes, LiveLeveragePanel, LiveMarketHeader, LiveOrderTicket,
+  LiveBookStrip, LiveLeverageNotes, LiveLeveragePanel, LiveMarketHeader, LiveOrderTicket,
   LivePositionCard, LivePositionPanel, LiveTradeBar, liveHalfClose, useBinanceLive,
 } from "@/components/crypto-live-terminal";
 import { HotCoinFinder, useHotSlot } from "@/components/crypto-hot-coins";
@@ -321,25 +321,6 @@ export function CryptoTerminal({ marketContext }: {
                     for (const order of orders) await liveResting.place(order);
                   })}
                   onCancel={row => liveResting.act(() => liveResting.cancel(row))} />
-                {account.position && !account.position.is_flat && (
-                  // AUTO is out of scope for the multi-symbol step, so the guard still watches
-                  // one instrument. On the others the server answers UNAVAILABLE with the
-                  // symbol it does watch, and the panel states that instead of rendering a
-                  // guard that would close a different position than the tab suggests.
-                  binance.exitGuard && (binance.exitGuard as { available?: boolean }).available === false
-                    ? (
-                      <p className="rounded-lg border border-border bg-surface px-3 py-2 text-[11px] text-muted"
-                        data-testid="auto-exit-unavailable" role="status">
-                        {(binance.exitGuard as { unavailable_message?: string }).unavailable_message
-                          ?? "자동청산은 이 심볼에 제공되지 않습니다."}
-                      </p>
-                    )
-                    : (
-                      <LiveAutoExit guard={binance.exitGuard} onSave={binance.saveExitGuard}
-                        onDisable={binance.disableExitGuard} busy={binance.busy}
-                        error={binance.exitGuardError} />
-                    )
-                )}
               </div>
             </div>
 

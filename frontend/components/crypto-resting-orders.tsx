@@ -450,7 +450,7 @@ export function RestingOrdersPanel({ mode, rows, positionSide, mark, bid, ask, b
             {rows.map(row => (
               <li key={`${row.source ?? "P"}-${row.id}`} className="flex items-center gap-2 text-xs"
                 data-testid="resting-row">
-                <span className={`w-16 shrink-0 font-bold ${row.kind === "TAKE_PROFIT" ? "text-success"
+                <span className={`w-[4.5rem] shrink-0 whitespace-nowrap font-bold ${row.kind === "TAKE_PROFIT" ? "text-success"
                   : row.kind === "STOP_LOSS" ? "text-danger" : "text-foreground"}`}>{KIND_LABEL[row.kind]}</span>
                 <span className="w-6 shrink-0 text-muted">{row.side === "LONG" ? "롱" : "숏"}</span>
                 <span className="min-w-0 flex-1 tabular-nums">
